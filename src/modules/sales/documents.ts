@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { withCompany, type Tx } from "@/lib/db";
 import { conflict, isUniqueViolation, validation } from "@/lib/errors";
+import { guardBankLocked } from "@/modules/banking/common";
 import { assertCan, type Actor } from "@/lib/rbac";
 import { addDays, parseISODate, toISODate } from "@/ledger/dates";
 import { sum } from "@/ledger/money";
@@ -228,6 +229,7 @@ export async function updateSalesDocument(actor: Actor, type: SalesFormType, id:
   return withDocNoConflict(data.docNo, () =>
     withCompany(actor.companyId, async (tx) => {
       const doc = await loadDocument(tx, actor, id, [type]);
+      await guardBankLocked(tx, actor.companyId, doc, "edit");
       if (doc.status === "VOID") throw validation(`This ${DOC_LABEL[type].toLowerCase()} has been voided and can no longer be changed.`);
       if (type === "ESTIMATE" && doc.estimateStatus === "CLOSED") {
         throw validation("This estimate has been converted to an invoice and can no longer be changed.");
@@ -323,6 +325,7 @@ export async function voidSalesDocument(actor: Actor, type: PostingType, id: str
   assertCan(actor, "sales.manage");
   return withCompany(actor.companyId, async (tx) => {
     const doc = await loadDocument(tx, actor, id, [type]);
+    await guardBankLocked(tx, actor.companyId, doc, "void");
     if (doc.status === "VOID") throw validation(`This ${DOC_LABEL[type].toLowerCase()} has already been voided.`);
     const apps = await tx.application.findMany({
       where: { companyId: actor.companyId, OR: [{ sourceDocumentId: id }, { targetDocumentId: id }] },

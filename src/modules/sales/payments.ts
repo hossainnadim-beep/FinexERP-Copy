@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { withCompany, type Tx } from "@/lib/db";
 import { conflict, isUniqueViolation, validation } from "@/lib/errors";
+import { guardBankLocked } from "@/modules/banking/common";
 import { assertCan, type Actor } from "@/lib/rbac";
 import { parseISODate, toISODate } from "@/ledger/dates";
 import { Decimal, parseAmount, sum, ZERO } from "@/ledger/money";
@@ -239,6 +240,7 @@ export async function updatePayment(actor: Actor, id: string, input: PaymentInpu
   return withDocNoConflict(data.docNo, () =>
     withCompany(actor.companyId, async (tx) => {
       const doc = await loadDocument(tx, actor, id, ["PAYMENT"]);
+      await guardBankLocked(tx, actor.companyId, doc, "edit");
       if (doc.status === "VOID") throw validation("This payment has been voided and can no longer be changed.");
       const apps = await tx.application.findMany({ where: { companyId: actor.companyId, sourceDocumentId: id }, include: { target: true } });
       const refundApps = apps.filter((a) => a.target.type === "REFUND");
@@ -303,6 +305,7 @@ export async function voidPayment(actor: Actor, id: string, closingOverride?: Cl
   assertCan(actor, "sales.manage");
   return withCompany(actor.companyId, async (tx) => {
     const doc = await loadDocument(tx, actor, id, ["PAYMENT"]);
+    await guardBankLocked(tx, actor.companyId, doc, "void");
     if (doc.status === "VOID") throw validation("This payment has already been voided.");
     const apps = await tx.application.findMany({ where: { companyId: actor.companyId, sourceDocumentId: id }, include: { target: true } });
     if (apps.some((a) => a.target.type === "REFUND")) throw validation("Part of this payment has been refunded. Void the refund first.");
@@ -449,6 +452,7 @@ export async function voidRefund(actor: Actor, id: string, closingOverride?: Clo
   assertCan(actor, "sales.manage");
   return withCompany(actor.companyId, async (tx) => {
     const doc = await loadDocument(tx, actor, id, ["REFUND"]);
+    await guardBankLocked(tx, actor.companyId, doc, "void");
     if (doc.status === "VOID") throw validation("This refund has already been voided.");
     const apps = await tx.application.findMany({ where: { companyId: actor.companyId, targetDocumentId: id }, include: { source: true } });
     await tx.application.deleteMany({ where: { id: { in: apps.map((a) => a.id) } } });

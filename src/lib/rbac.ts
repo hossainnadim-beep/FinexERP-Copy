@@ -33,7 +33,11 @@ export type Permission =
   | "sales.view"
   | "sales.manage"
   | "purchases.view"
-  | "purchases.manage";
+  | "purchases.manage"
+  | "banking.view"
+  | "banking.manage"
+  | "banking.reconcile"
+  | "banking.rules";
 
 const GRANTS: Record<Permission, Role[]> = {
   "company.view": ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"],
@@ -57,6 +61,12 @@ const GRANTS: Record<Permission, Role[]> = {
   "purchases.view": ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"],
   // Day-to-day purchase entry (vendors, bills, bill payments, expenses, …)
   "purchases.manage": ["ADMIN", "ACCOUNTANT", "STANDARD"],
+  "banking.view": ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"],
+  // Import, match, add from the feed, bank deposits and transfers
+  "banking.manage": ["ADMIN", "ACCOUNTANT", "STANDARD"],
+  // Reconciling an account and writing bank rules are accountant-level work
+  "banking.reconcile": ["ADMIN", "ACCOUNTANT"],
+  "banking.rules": ["ADMIN", "ACCOUNTANT"],
 };
 
 /** Who is acting, in which company, with which role. Built only by `getActor()`. */

@@ -28,6 +28,10 @@ describe("role permissions", () => {
       "sales.manage": ["ADMIN", "ACCOUNTANT", "STANDARD"],
       "purchases.view": ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"],
       "purchases.manage": ["ADMIN", "ACCOUNTANT", "STANDARD"],
+      "banking.view": ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"],
+      "banking.manage": ["ADMIN", "ACCOUNTANT", "STANDARD"],
+      "banking.reconcile": ["ADMIN", "ACCOUNTANT"],
+      "banking.rules": ["ADMIN", "ACCOUNTANT"],
     };
     for (const [permission, roles] of Object.entries(expected)) {
       for (const role of ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"] as Role[]) {

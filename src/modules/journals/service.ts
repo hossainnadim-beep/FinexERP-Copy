@@ -1,3 +1,4 @@
+import { guardBankLocked } from "@/modules/banking/common";
 import { z } from "zod";
 import { withCompany, type Tx } from "@/lib/db";
 import { conflict, isUniqueViolation, notFound, validation } from "@/lib/errors";
@@ -138,6 +139,7 @@ export async function updateJournal(actor: Actor, documentId: string, input: Jou
   try {
     return await withCompany(actor.companyId, async (tx) => {
       const doc = await loadPostedJournal(tx, actor, documentId);
+      await guardBankLocked(tx, actor.companyId, doc, "edit");
       const before = {
         date: toISODate(doc.docDate),
         docNo: doc.docNo,
@@ -187,6 +189,7 @@ export async function voidJournal(actor: Actor, documentId: string, closingOverr
   assertCan(actor, "journals.manage");
   return withCompany(actor.companyId, async (tx) => {
     const doc = await loadPostedJournal(tx, actor, documentId);
+      await guardBankLocked(tx, actor.companyId, doc, "void");
     const reversal = await reverseEntry(tx, {
       actor,
       entryId: doc.currentJournalEntryId,

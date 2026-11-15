@@ -23,7 +23,7 @@ export function IntegrityPanel({
   const money = (v: string) => formatAmount(v, numberFormat);
   const PURCHASE_TYPES = ["BILL", "BILL_PAYMENT", "EXPENSE", "CHEQUE", "VENDOR_CREDIT"];
   const docHref = (type: string, id: string) =>
-    type === "JOURNAL" ? `/c/${companyId}/journals/${id}` : `/c/${companyId}/${PURCHASE_TYPES.includes(type) ? "purchases" : "sales"}/${id}`;
+    type === "BANK_DEPOSIT" ? `/c/${companyId}/banking/deposits/${id}` : type === "TRANSFER" ? `/c/${companyId}/banking/transfers/${id}` : type === "JOURNAL" ? `/c/${companyId}/journals/${id}` : `/c/${companyId}/${PURCHASE_TYPES.includes(type) ? "purchases" : "sales"}/${id}`;
   const rows: [string, string][] = [
     ["Assets", result.assets],
     ["Liabilities", result.liabilities],
@@ -129,6 +129,28 @@ export function IntegrityPanel({
             ))}
           </ul>
         ) : null}
+      </div>
+
+      <div className="rounded-lg border bg-card p-4 text-sm" data-testid="uf-reconciliation">
+        <h3 className="mb-2 font-medium">Undeposited Funds: payments waiting to be deposited vs control account</h3>
+        <table className="w-full">
+          <tbody>
+            <tr><td className="py-1 pr-2">Undeposited Funds account (ledger)</td><td className="py-1 text-right tabular-nums">{money(result.undepositedFunds.control)}</td></tr>
+            <tr><td className="py-1 pr-2">Payments and receipts not yet deposited</td><td className="py-1 text-right tabular-nums">{money(result.undepositedFunds.subledger)}</td></tr>
+            <tr className="border-t font-medium"><td className="py-1 pr-2">Difference</td><td className="py-1 text-right tabular-nums">{money(result.undepositedFunds.difference)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div className="rounded-lg border bg-card p-4 text-sm" data-testid="bank-reconciliation-check">
+        <h3 className="mb-2 font-medium">Bank reconciliations</h3>
+        {result.bankReconciliations.issues.length === 0 ? (
+          <p className="text-muted-foreground">Every finished reconciliation still ties to its statement.</p>
+        ) : (
+          <ul className="grid gap-1 text-destructive">
+            {result.bankReconciliations.issues.map((i, n) => <li key={n}>{i.accountName}: {i.problem}.</li>)}
+          </ul>
+        )}
       </div>
 
       {result.unbalancedEntries.length > 0 ? (

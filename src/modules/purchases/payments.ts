@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { withCompany, type Tx } from "@/lib/db";
 import { conflict, isUniqueViolation, validation } from "@/lib/errors";
+import { guardBankLocked } from "@/modules/banking/common";
 import { assertCan, type Actor } from "@/lib/rbac";
 import { parseISODate, toISODate } from "@/ledger/dates";
 import { Decimal, parseAmount, sum, ZERO } from "@/ledger/money";
@@ -182,6 +183,7 @@ export async function updateBillPayment(actor: Actor, id: string, input: BillPay
   return withDocNoConflict(data.docNo, () =>
     withCompany(actor.companyId, async (tx) => {
       const doc = await loadDocument(tx, actor, id, ["BILL_PAYMENT"]);
+      await guardBankLocked(tx, actor.companyId, doc, "edit");
       if (doc.status === "VOID") throw validation("This bill payment has been voided and can no longer be changed.");
       const vendor = await loadVendor(tx, actor.companyId, data.vendorId, doc.vendorId);
       await assertPayFromAccount(tx, actor.companyId, data.paymentAccountId, true);
@@ -231,6 +233,7 @@ export async function voidBillPayment(actor: Actor, id: string, closingOverride?
   assertCan(actor, "purchases.manage");
   return withCompany(actor.companyId, async (tx) => {
     const doc = await loadDocument(tx, actor, id, ["BILL_PAYMENT"]);
+    await guardBankLocked(tx, actor.companyId, doc, "void");
     if (doc.status === "VOID") throw validation("This bill payment has already been voided.");
     const apps = await tx.application.findMany({ where: { companyId: actor.companyId, sourceDocumentId: id }, include: { target: true } });
     await tx.application.deleteMany({ where: { id: { in: apps.map((a) => a.id) } } });

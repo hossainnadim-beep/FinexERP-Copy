@@ -49,6 +49,8 @@ export const DOC_LABEL: Record<string, string> = {
   EXPENSE: "Expense",
   CHEQUE: "Cheque",
   VENDOR_CREDIT: "Vendor credit",
+  BANK_DEPOSIT: "Bank deposit",
+  TRANSFER: "Transfer",
 };
 
 export const money = (d: Decimal) => d.toFixed(2);

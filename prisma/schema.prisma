@@ -89,6 +89,8 @@ enum DocumentType {
   EXPENSE // paid immediately from a bank or credit card account
   CHEQUE
   VENDOR_CREDIT
+  BANK_DEPOSIT // moves Undeposited Funds / other funds into a bank account
+  TRANSFER // between bank / credit card accounts
 }
 
 enum DocumentStatus {
@@ -107,6 +109,52 @@ enum EstimateStatus {
 enum ItemType {
   SERVICE
   NON_INVENTORY
+}
+
+enum BankImportSource {
+  CSV
+  OFX
+}
+
+enum BankTxnStatus {
+  PENDING // for review
+  MATCHED // linked to an existing document
+  ADDED // a document was created from it
+  EXCLUDED
+}
+
+enum ReconciliationStatus {
+  IN_PROGRESS
+  FINISHED
+}
+
+enum RuleDirection {
+  MONEY_IN
+  MONEY_OUT
+  ANY
+}
+
+enum BankRuleAction {
+  EXPENSE
+  DEPOSIT
+  TRANSFER
+}
+
+enum RuleField {
+  DESCRIPTION
+  REFERENCE
+  AMOUNT
+}
+
+enum RuleOp {
+  CONTAINS
+  NOT_CONTAINS
+  EQUALS
+  STARTS_WITH
+  ENDS_WITH
+  GT
+  LT
+  BETWEEN
 }
 
 // ───────────────────── Tenancy and access ─────────────────────
@@ -213,17 +261,24 @@ model Company {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
-  documents        Document[]
-  journalEntries   JournalEntry[]
-  journalLines     JournalLine[]
-  closingOverrides ClosingOverride[]
-  customers        Customer[]
-  vendors          Vendor[]
-  sequences        Sequence[]
-  paymentTerms     PaymentTerm[]
-  items            Item[]
-  documentLines    DocumentLine[]
-  applications     Application[]
+  documents           Document[]
+  journalEntries      JournalEntry[]
+  journalLines        JournalLine[]
+  closingOverrides    ClosingOverride[]
+  customers           Customer[]
+  vendors             Vendor[]
+  sequences           Sequence[]
+  paymentTerms        PaymentTerm[]
+  items               Item[]
+  documentLines       DocumentLine[]
+  applications        Application[]
+  depositItems        DepositItem[]
+  bankImportBatches   BankImportBatch[]
+  bankImportMappings  BankImportMapping[]
+  bankTransactions    BankTransaction[]
+  bankRules           BankRule[]
+  reconciliations     Reconciliation[]
+  reconciliationItems ReconciliationItem[]
 
   organization Organization     @relation(fields: [organizationId], references: [id])
   memberships  Membership[]
@@ -382,19 +437,28 @@ model Account {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
-  company          Company           @relation(fields: [companyId], references: [id])
-  accountType      AccountType       @relation(fields: [accountTypeCode], references: [code])
-  detailType       DetailType        @relation(fields: [detailTypeCode], references: [code])
-  lineItem         StatementLineItem @relation(fields: [lineItemCode], references: [code])
-  expenseNature    ExpenseNature?    @relation(fields: [expenseNatureCode], references: [code])
+  company               Company              @relation(fields: [companyId], references: [id])
+  accountType           AccountType          @relation(fields: [accountTypeCode], references: [code])
+  detailType            DetailType           @relation(fields: [detailTypeCode], references: [code])
+  lineItem              StatementLineItem    @relation(fields: [lineItemCode], references: [code])
+  expenseNature         ExpenseNature?       @relation(fields: [expenseNatureCode], references: [code])
   // Composite foreign key (company_id, parent_id) → (company_id, id): a parent
   // account can never belong to another company.
-  parent           Account?          @relation("AccountTree", fields: [companyId, parentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
-  children         Account[]         @relation("AccountTree")
-  items            Item[]
-  documentLines    DocumentLine[]
-  depositDocuments Document[]        @relation("DocumentDepositAccount")
-  journalLines     JournalLine[]
+  parent                Account?             @relation("AccountTree", fields: [companyId, parentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  children              Account[]            @relation("AccountTree")
+  items                 Item[]
+  documentLines         DocumentLine[]
+  depositDocuments      Document[]           @relation("DocumentDepositAccount")
+  transferFromDocuments Document[]           @relation("DocumentFromAccount")
+  bankImportBatches     BankImportBatch[]
+  bankImportMappings    BankImportMapping[]
+  bankTransactions      BankTransaction[]
+  bankRulesScoped       BankRule[]           @relation("RuleAccount")
+  bankRulesTransfer     BankRule[]           @relation("RuleTransferAccount")
+  bankRuleLines         BankRuleLine[]
+  reconciliations       Reconciliation[]
+  reconciliationItems   ReconciliationItem[]
+  journalLines          JournalLine[]
 
   @@unique([companyId, code])
   @@unique([companyId, id])
@@ -432,6 +496,7 @@ model Customer {
   terms        PaymentTerm?  @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   journalLines JournalLine[]
   documents    Document[]
+  bankRules    BankRule[]
 
   @@unique([companyId, id])
   @@unique([companyId, name])
@@ -505,6 +570,7 @@ model Vendor {
   terms        PaymentTerm?  @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   journalLines JournalLine[]
   documents    Document[]
+  bankRules    BankRule[]
 
   @@unique([companyId, id])
   @@unique([companyId, name])
@@ -548,6 +614,8 @@ model Document {
   termsId          String?         @map("terms_id") @db.Uuid
   /// Bank or Undeposited Funds account the money went into / came out of.
   depositAccountId String?         @map("deposit_account_id") @db.Uuid
+  /// Transfer only: the account the money came out of (depositAccountId is where it went).
+  fromAccountId    String?         @map("from_account_id") @db.Uuid
   paymentMethod    String?         @map("payment_method")
   referenceNo      String?         @map("reference_no")
   billingAddress   String?         @map("billing_address")
@@ -569,18 +637,23 @@ model Document {
   voidedAt  DateTime? @map("voided_at") @db.Timestamptz
   voidedBy  String?   @map("voided_by") @db.Uuid
 
-  customer            Customer?      @relation(fields: [companyId, customerId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
-  vendor              Vendor?        @relation(fields: [companyId, vendorId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
-  terms               PaymentTerm?   @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
-  depositAccount      Account?       @relation("DocumentDepositAccount", fields: [companyId, depositAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
-  convertedFrom       Document?      @relation("EstimateConversion", fields: [companyId, convertedFromId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
-  convertedTo         Document[]     @relation("EstimateConversion")
+  customer            Customer?            @relation(fields: [companyId, customerId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  vendor              Vendor?              @relation(fields: [companyId, vendorId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  terms               PaymentTerm?         @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  depositAccount      Account?             @relation("DocumentDepositAccount", fields: [companyId, depositAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  fromAccount         Account?             @relation("DocumentFromAccount", fields: [companyId, fromAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  depositItemsOut     DepositItem[]        @relation("DepositItemDeposit")
+  depositItemsIn      DepositItem[]        @relation("DepositItemSource")
+  bankTransactions    BankTransaction[]
+  reconciliationItems ReconciliationItem[]
+  convertedFrom       Document?            @relation("EstimateConversion", fields: [companyId, convertedFromId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  convertedTo         Document[]           @relation("EstimateConversion")
   lines               DocumentLine[]
-  applicationsFrom    Application[]  @relation("ApplicationSource")
-  applicationsTo      Application[]  @relation("ApplicationTarget")
-  company             Company        @relation(fields: [companyId], references: [id])
-  currentJournalEntry JournalEntry?  @relation("DocumentCurrentEntry", fields: [companyId, currentJournalEntryId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
-  journalEntries      JournalEntry[] @relation("EntrySource")
+  applicationsFrom    Application[]        @relation("ApplicationSource")
+  applicationsTo      Application[]        @relation("ApplicationTarget")
+  company             Company              @relation(fields: [companyId], references: [id])
+  currentJournalEntry JournalEntry?        @relation("DocumentCurrentEntry", fields: [companyId, currentJournalEntryId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  journalEntries      JournalEntry[]       @relation("EntrySource")
 
   @@unique([companyId, id])
   @@unique([companyId, type, docNo])
@@ -735,4 +808,214 @@ model Application {
   @@unique([sourceDocumentId, targetDocumentId])
   @@index([companyId, targetDocumentId])
   @@map("applications")
+}
+
+// ───────────────────────────── Banking (Phase 5) ─────────────────────────────
+
+/// Which payments / sales receipts a Bank Deposit moved out of Undeposited Funds.
+/// A document can be in at most one deposit; voiding the deposit deletes the rows.
+model DepositItem {
+  id               String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String  @map("company_id") @db.Uuid
+  depositId        String  @map("deposit_id") @db.Uuid
+  sourceDocumentId String  @map("source_document_id") @db.Uuid
+  amount           Decimal @db.Decimal(19, 4)
+
+  company Company  @relation(fields: [companyId], references: [id])
+  deposit Document @relation("DepositItemDeposit", fields: [companyId, depositId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  source  Document @relation("DepositItemSource", fields: [companyId, sourceDocumentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([companyId, sourceDocumentId])
+  @@index([companyId, depositId])
+  @@map("deposit_items")
+}
+
+model BankImportBatch {
+  id               String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String           @map("company_id") @db.Uuid
+  accountId        String           @map("account_id") @db.Uuid
+  source           BankImportSource
+  fileName         String           @map("file_name")
+  fileSha256       String           @map("file_sha256")
+  /// CSV column mapping used for this import.
+  mapping          Json?
+  rowsInFile       Int              @map("rows_in_file")
+  rowsImported     Int              @map("rows_imported")
+  rowsDuplicate    Int              @map("rows_duplicate")
+  periodFrom       DateTime?        @map("period_from") @db.Date
+  periodTo         DateTime?        @map("period_to") @db.Date
+  /// Ledger balance stated in an OFX file; informational only.
+  statementBalance Decimal?         @map("statement_balance") @db.Decimal(19, 4)
+  importedBy       String           @map("imported_by") @db.Uuid
+  importedAt       DateTime         @default(now()) @map("imported_at") @db.Timestamptz
+
+  company      Company           @relation(fields: [companyId], references: [id])
+  account      Account           @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  transactions BankTransaction[]
+
+  @@unique([companyId, id])
+  @@index([companyId, accountId, importedAt])
+  @@map("bank_import_batches")
+}
+
+/// Saved CSV column mapping per bank account.
+model BankImportMapping {
+  companyId String @map("company_id") @db.Uuid
+  accountId String @map("account_id") @db.Uuid
+  mapping   Json
+
+  company Company @relation(fields: [companyId], references: [id])
+  account Account @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([companyId, accountId])
+  @@map("bank_import_mappings")
+}
+
+/// One line of a bank statement. It never posts by itself (A4).
+model BankTransaction {
+  id                String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String        @map("company_id") @db.Uuid
+  accountId         String        @map("account_id") @db.Uuid
+  batchId           String        @map("batch_id") @db.Uuid
+  txnDate           DateTime      @map("txn_date") @db.Date
+  description       String
+  reference         String?
+  /// Debit-positive, as the ledger sees the account: money IN to a bank = +, OUT = −.
+  amount            Decimal       @db.Decimal(19, 4)
+  runningBalance    Decimal?      @map("running_balance") @db.Decimal(19, 4)
+  /// OFX FITID, or a SHA-256 of the row for CSV.
+  externalId        String        @map("external_id")
+  status            BankTxnStatus @default(PENDING)
+  matchedDocumentId String?       @map("matched_document_id") @db.Uuid
+  suggestedRuleId   String?       @map("suggested_rule_id") @db.Uuid
+  appliedRuleId     String?       @map("applied_rule_id") @db.Uuid
+  excludedReason    String?       @map("excluded_reason")
+  resolvedBy        String?       @map("resolved_by") @db.Uuid
+  resolvedAt        DateTime?     @map("resolved_at") @db.Timestamptz
+
+  company         Company         @relation(fields: [companyId], references: [id])
+  account         Account         @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  batch           BankImportBatch @relation(fields: [companyId, batchId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  matchedDocument Document?       @relation(fields: [companyId, matchedDocumentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  suggestedRule   BankRule?       @relation("TxnSuggestedRule", fields: [companyId, suggestedRuleId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  appliedRule     BankRule?       @relation("TxnAppliedRule", fields: [companyId, appliedRuleId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([companyId, id])
+  @@unique([companyId, accountId, externalId])
+  @@unique([companyId, accountId, matchedDocumentId])
+  @@index([companyId, accountId, status, txnDate])
+  @@map("bank_transactions")
+}
+
+model BankRule {
+  id                String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String         @map("company_id") @db.Uuid
+  name              String
+  /// Lowest runs first; the first matching rule wins.
+  priority          Int
+  isActive          Boolean        @default(true) @map("is_active")
+  direction         RuleDirection
+  /// Null = all bank accounts.
+  accountId         String?        @map("account_id") @db.Uuid
+  matchAll          Boolean        @default(true) @map("match_all")
+  action            BankRuleAction
+  /// False = the rule only suggests; true = it creates the document on import.
+  autoAdd           Boolean        @default(false) @map("auto_add")
+  vendorId          String?        @map("vendor_id") @db.Uuid
+  customerId        String?        @map("customer_id") @db.Uuid
+  transferAccountId String?        @map("transfer_account_id") @db.Uuid
+  memo              String?
+  createdAt         DateTime       @default(now()) @map("created_at") @db.Timestamptz
+
+  company         Company             @relation(fields: [companyId], references: [id])
+  account         Account?            @relation("RuleAccount", fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  transferAccount Account?            @relation("RuleTransferAccount", fields: [companyId, transferAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  vendor          Vendor?             @relation(fields: [companyId, vendorId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  customer        Customer?           @relation(fields: [companyId, customerId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  conditions      BankRuleCondition[]
+  lines           BankRuleLine[]
+  suggestedFor    BankTransaction[]   @relation("TxnSuggestedRule")
+  appliedTo       BankTransaction[]   @relation("TxnAppliedRule")
+
+  @@unique([companyId, id])
+  @@unique([companyId, name])
+  @@map("bank_rules")
+}
+
+model BankRuleCondition {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String    @map("company_id") @db.Uuid
+  ruleId    String    @map("rule_id") @db.Uuid
+  field     RuleField
+  op        RuleOp
+  value     String
+  value2    String?
+
+  rule BankRule @relation(fields: [companyId, ruleId], references: [companyId, id], onDelete: Cascade, onUpdate: Restrict)
+
+  @@index([companyId, ruleId])
+  @@map("bank_rule_conditions")
+}
+
+/// Category split of a rule; percentages of one rule add up to 100.
+model BankRuleLine {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId   String  @map("company_id") @db.Uuid
+  ruleId      String  @map("rule_id") @db.Uuid
+  lineNo      Int     @map("line_no")
+  accountId   String  @map("account_id") @db.Uuid
+  percent     Decimal @db.Decimal(7, 4)
+  description String?
+
+  rule    BankRule @relation(fields: [companyId, ruleId], references: [companyId, id], onDelete: Cascade, onUpdate: Restrict)
+  account Account  @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([ruleId, lineNo])
+  @@map("bank_rule_lines")
+}
+
+model Reconciliation {
+  id                     String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId              String               @map("company_id") @db.Uuid
+  accountId              String               @map("account_id") @db.Uuid
+  statementDate          DateTime             @map("statement_date") @db.Date
+  /// As printed on the statement: money in the bank, or amount owed on a card.
+  statementEndingBalance Decimal              @map("statement_ending_balance") @db.Decimal(19, 4)
+  /// Already reconciled by earlier finished reconciliations (nil for the first), in statement sign.
+  beginningBalance       Decimal              @map("beginning_balance") @db.Decimal(19, 4)
+  status                 ReconciliationStatus @default(IN_PROGRESS)
+  startedBy              String               @map("started_by") @db.Uuid
+  startedAt              DateTime             @default(now()) @map("started_at") @db.Timestamptz
+  finishedBy             String?              @map("finished_by") @db.Uuid
+  finishedAt             DateTime?            @map("finished_at") @db.Timestamptz
+  undoneNote             String?              @map("undone_note")
+
+  company Company              @relation(fields: [companyId], references: [id])
+  account Account              @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  items   ReconciliationItem[]
+
+  @@unique([companyId, id])
+  @@index([companyId, accountId, statementDate])
+  @@map("reconciliations")
+}
+
+/// An item ticked in a reconciliation: the NET effect of one document on one account.
+model ReconciliationItem {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  reconciliationId String   @map("reconciliation_id") @db.Uuid
+  accountId        String   @map("account_id") @db.Uuid
+  documentId       String   @map("document_id") @db.Uuid
+  /// Debit-positive, home currency.
+  amount           Decimal  @db.Decimal(19, 4)
+  itemDate         DateTime @map("item_date") @db.Date
+
+  company        Company        @relation(fields: [companyId], references: [id])
+  reconciliation Reconciliation @relation(fields: [companyId, reconciliationId], references: [companyId, id], onDelete: Cascade, onUpdate: Restrict)
+  account        Account        @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  document       Document       @relation(fields: [companyId, documentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([companyId, accountId, documentId])
+  @@index([companyId, reconciliationId])
+  @@map("reconciliation_items")
 }

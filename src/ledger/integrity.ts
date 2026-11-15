@@ -1,3 +1,4 @@
+import { reconcileUndepositedFunds, verifyBankReconciliations, type BankReconciliationCheck, type UndepositedReconciliation } from "./banking";
 import { Prisma, withCompany, type Tx } from "@/lib/db";
 import { AppError } from "@/lib/errors";
 import { parseISODate, type ISODate } from "./dates";
@@ -60,6 +61,10 @@ export interface IntegrityResult {
   receivables: ReceivablesReconciliation;
   /** AP sub-ledger (open items) vs AP control account (E2). */
   payables: PayablesReconciliation;
+  /** Undeposited Funds vs payments waiting to be deposited (E2). */
+  undepositedFunds: UndepositedReconciliation;
+  /** Finished bank reconciliations still tie to their statements (E2). */
+  bankReconciliations: BankReconciliationCheck;
 }
 
 export class IntegrityError extends AppError {
@@ -171,6 +176,8 @@ export async function verifyAccountingEquationTx(tx: Tx, companyId: string, asOf
 
   const receivables = await reconcileReceivables(tx, companyId, asOf);
   const payables = await reconcilePayables(tx, companyId, asOf);
+  const undepositedFunds = await reconcileUndepositedFunds(tx, companyId, asOf);
+  const bankReconciliations = await verifyBankReconciliations(tx, companyId);
   const tbDifference = tbDebits.minus(tbCredits);
   return {
     asOf,
@@ -182,9 +189,13 @@ export async function verifyAccountingEquationTx(tx: Tx, companyId: string, asOf
       receivables.mismatches.length === 0 &&
       receivables.balanceIssues.length === 0 &&
       payables.mismatches.length === 0 &&
-      payables.balanceIssues.length === 0,
+      payables.balanceIssues.length === 0 &&
+      new Decimal(undepositedFunds.difference).isZero() &&
+      bankReconciliations.issues.length === 0,
     receivables,
     payables,
+    undepositedFunds,
+    bankReconciliations,
     assets: assets.toFixed(2),
     liabilities: liabilities.toFixed(2),
     equity: equity.toFixed(2),

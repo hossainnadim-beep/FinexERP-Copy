@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { withCompany, type Tx } from "@/lib/db";
 import { conflict, isUniqueViolation, validation } from "@/lib/errors";
+import { guardBankLocked } from "@/modules/banking/common";
 import { assertCan, type Actor } from "@/lib/rbac";
 import { addDays, parseISODate, toISODate } from "@/ledger/dates";
 import { sum } from "@/ledger/money";
@@ -62,6 +63,10 @@ const purchaseDocSchema = z.object({
 });
 export type PurchaseDocInput = z.input<typeof purchaseDocSchema>;
 type ParsedDoc = z.output<typeof purchaseDocSchema>;
+
+export function parsePurchaseDocInput(input: PurchaseDocInput): ParsedDoc {
+  return parse(input);
+}
 
 function parse(input: PurchaseDocInput): ParsedDoc {
   const parsed = purchaseDocSchema.safeParse(input);
@@ -145,42 +150,43 @@ async function withDocNoConflict<T>(docNo: string | undefined, fn: () => Promise
   }
 }
 
+/** Create and post a purchase document inside an open company transaction (used by the bank feed too). */
+export async function createPurchaseDocumentTx(tx: Tx, actor: Actor, type: PurchaseFormType, data: ParsedDoc) {
+  const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
+  const h = await resolveHeader(tx, actor, type, data);
+  const built = await buildPurchaseLines(tx, actor.companyId, company.homeCurrency, data.lines);
+  const docNo = data.docNo || (await nextDocNo(tx, actor.companyId, type));
+  const doc = await tx.document.create({
+    data: {
+      companyId: actor.companyId, type, docNo, docDate: parseISODate(h.date), status: "POSTED",
+      currency: company.homeCurrency, vendorId: h.vendor?.id ?? null,
+      dueDate: h.dueDate ? parseISODate(h.dueDate) : null, termsId: h.termsId,
+      depositAccountId: h.paymentAccountId,
+      paymentMethod: type === "EXPENSE" || type === "CHEQUE" ? data.paymentMethod : null,
+      referenceNo: data.referenceNo, memo: data.memo,
+      total: built.total, balance: hasApplications(type) ? built.total : 0, createdBy: actor.userId,
+    },
+  });
+  await writePurchaseLines(tx, actor.companyId, doc.id, built.lines);
+  const entry = await postPurchaseEntry(
+    tx, actor, type,
+    { id: doc.id, docNo, date: h.date, vendorId: doc.vendorId, vendorName: h.vendor?.name ?? null, paymentAccountId: h.paymentAccountId },
+    built.lines, 1, data.closingOverride,
+  );
+  await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
+  await writeAudit(tx, {
+    companyId: actor.companyId, userId: actor.userId, action: `${type.toLowerCase()}.create`,
+    entityType: "document", entityId: doc.id,
+    summary: `Created ${DOC_LABEL[type].toLowerCase()} ${docNo}${h.vendor ? ` for ${h.vendor.name}` : ""}, total ${money(built.total)} (ledger entry ${entry.entryNo})`,
+    newValue: await purchaseSnapshot(tx, doc.id),
+  });
+  return { documentId: doc.id, docNo, entryNo: entry.entryNo, total: money(built.total) };
+}
+
 export async function createPurchaseDocument(actor: Actor, type: PurchaseFormType, input: PurchaseDocInput) {
   assertCan(actor, "purchases.manage");
   const data = parse(input);
-  return withDocNoConflict(data.docNo, () =>
-    withCompany(actor.companyId, async (tx) => {
-      const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
-      const h = await resolveHeader(tx, actor, type, data);
-      const built = await buildPurchaseLines(tx, actor.companyId, company.homeCurrency, data.lines);
-      const docNo = data.docNo || (await nextDocNo(tx, actor.companyId, type));
-      const doc = await tx.document.create({
-        data: {
-          companyId: actor.companyId, type, docNo, docDate: parseISODate(h.date), status: "POSTED",
-          currency: company.homeCurrency, vendorId: h.vendor?.id ?? null,
-          dueDate: h.dueDate ? parseISODate(h.dueDate) : null, termsId: h.termsId,
-          depositAccountId: h.paymentAccountId,
-          paymentMethod: type === "EXPENSE" || type === "CHEQUE" ? data.paymentMethod : null,
-          referenceNo: data.referenceNo, memo: data.memo,
-          total: built.total, balance: hasApplications(type) ? built.total : 0, createdBy: actor.userId,
-        },
-      });
-      await writePurchaseLines(tx, actor.companyId, doc.id, built.lines);
-      const entry = await postPurchaseEntry(
-        tx, actor, type,
-        { id: doc.id, docNo, date: h.date, vendorId: doc.vendorId, vendorName: h.vendor?.name ?? null, paymentAccountId: h.paymentAccountId },
-        built.lines, 1, data.closingOverride,
-      );
-      await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
-      await writeAudit(tx, {
-        companyId: actor.companyId, userId: actor.userId, action: `${type.toLowerCase()}.create`,
-        entityType: "document", entityId: doc.id,
-        summary: `Created ${DOC_LABEL[type].toLowerCase()} ${docNo}${h.vendor ? ` for ${h.vendor.name}` : ""}, total ${money(built.total)} (ledger entry ${entry.entryNo})`,
-        newValue: await purchaseSnapshot(tx, doc.id),
-      });
-      return { documentId: doc.id, docNo, entryNo: entry.entryNo, total: money(built.total) };
-    }),
-  );
+  return withDocNoConflict(data.docNo, () => withCompany(actor.companyId, (tx) => createPurchaseDocumentTx(tx, actor, type, data)));
 }
 
 export async function updatePurchaseDocument(actor: Actor, type: PurchaseFormType, id: string, input: PurchaseDocInput) {
@@ -189,6 +195,7 @@ export async function updatePurchaseDocument(actor: Actor, type: PurchaseFormTyp
   return withDocNoConflict(data.docNo, () =>
     withCompany(actor.companyId, async (tx) => {
       const doc = await loadDocument(tx, actor, id, [type]);
+      await guardBankLocked(tx, actor.companyId, doc, "edit");
       if (doc.status === "VOID") throw validation(`This ${DOC_LABEL[type].toLowerCase()} has been voided and can no longer be changed.`);
       const apps = await tx.application.findMany({
         where: { companyId: actor.companyId, OR: [{ sourceDocumentId: id }, { targetDocumentId: id }] },
@@ -262,6 +269,7 @@ export async function voidPurchaseDocument(actor: Actor, type: PurchaseFormType,
   assertCan(actor, "purchases.manage");
   return withCompany(actor.companyId, async (tx) => {
     const doc = await loadDocument(tx, actor, id, [type]);
+    await guardBankLocked(tx, actor.companyId, doc, "void");
     if (doc.status === "VOID") throw validation(`This ${DOC_LABEL[type].toLowerCase()} has already been voided.`);
     const apps = await tx.application.findMany({
       where: { companyId: actor.companyId, OR: [{ sourceDocumentId: id }, { targetDocumentId: id }] },

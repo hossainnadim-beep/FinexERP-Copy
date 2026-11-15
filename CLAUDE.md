@@ -488,3 +488,18 @@ Available only when the Mushak forms switch is ON.
   (journal form hides AR/AP; move to Phase 7 with class/location work),
   refund of a vendor credit in cash, item lines on bills (Phase 8 with
   inventory). Cash-basis treatment of bills is Phase 7 (section H).
+- Phase 5 (Banking): BUILT on 17/11/2026, awaiting my approval. 261 Vitest tests
+  and 39 Playwright flows pass (the foundation "pages require a login" flow
+  failed once in a full run and passed on rerun; looks like first-compile timing).
+  Built: Bank Deposit (clears Undeposited Funds, plus "other funds" lines),
+  Transfer (bank to bank, card payments), CSV/OFX/QFX import with column
+  mapping and duplicate skipping, bank feed (match, add as expense / deposit /
+  transfer, exclude, undo), bank rules (suggest or auto-add, % splits),
+  reconciliation (difference must be exactly nil, undo newest first, report),
+  Undeposited Funds and reconciliation checks inside the integrity check.
+  Decisions I took from the plan: reconciled documents are locked (database
+  trigger); no discrepancy adjustment; auto-add is per rule and OFF by default;
+  matching is one-to-one plus "build a deposit from undeposited payments".
+  Not built: cash back on deposits, PDF/QIF, bank APIs, foreign-currency bank
+  accounts (Phase 8), cash-basis assertions for deposits/transfers (Phase 7),
+  bank-specific CSV presets (waiting for sample statements).

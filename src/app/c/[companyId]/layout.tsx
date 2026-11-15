@@ -39,6 +39,11 @@ export default async function CompanyLayout({
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Purchases</div>
           <NavLink href={`${base}/purchases`}>Purchase transactions</NavLink>
           <NavLink href={`${base}/vendors`}>Vendors</NavLink>
+          <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Banking</div>
+          <NavLink href={`${base}/banking`} exact>Bank accounts</NavLink>
+          <NavLink href={`${base}/banking/deposits/new`}>Make deposit</NavLink>
+          <NavLink href={`${base}/banking/transfers/new`}>Transfer</NavLink>
+          {can(actor.role, "banking.rules") ? <NavLink href={`${base}/banking/rules`}>Bank rules</NavLink> : null}
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Accounting</div>
           <NavLink href={`${base}/journals`}>Journal entries</NavLink>
           <NavLink href={`${base}/accounts`}>Chart of Accounts</NavLink>
