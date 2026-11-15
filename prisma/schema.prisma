@@ -1,0 +1,738 @@
+// FinexERP database schema — Phase 1 (Foundation).
+//
+// Conventions
+//  - Every company-owned table carries company_id (CLAUDE.md J2) and is protected
+//    by Postgres Row-Level Security (see the SQL appended to the migration).
+//  - Global reference tables (account types, detail types, statement line items,
+//    expense natures) hold presentation/configuration DATA, not logic (J3).
+//  - Money columns (from Phase 2) will be DECIMAL(19,4); rates DECIMAL(18,8) (J1).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────── Enums ─────────────────────────
+
+enum OrgRole {
+  OWNER
+  STAFF
+}
+
+enum Role {
+  ADMIN
+  ACCOUNTANT
+  STANDARD
+  VIEW_ONLY
+}
+
+enum AccountClass {
+  ASSET
+  LIABILITY
+  EQUITY
+  INCOME
+  EXPENSE
+}
+
+enum NormalBalance {
+  DEBIT
+  CREDIT
+}
+
+enum AccountingMethod {
+  ACCRUAL
+  CASH
+}
+
+enum NumberFormat {
+  INTERNATIONAL // 1,000,000.00
+  SOUTH_ASIAN // 10,00,000.00 (lakh / crore)
+}
+
+enum ExpenseAnalysis {
+  FUNCTION
+  NATURE
+}
+
+enum OciPresentation {
+  SINGLE_STATEMENT
+  TWO_STATEMENTS
+}
+
+enum CashflowClass {
+  OPERATING
+  INVESTING
+  FINANCING
+  CASH_EQUIVALENT
+}
+
+enum Statement {
+  SFP // Statement of Financial Position
+  PL // Statement of Profit or Loss
+  OCI // Other Comprehensive Income
+}
+
+enum DocumentType {
+  JOURNAL // manual journal entry
+  INVOICE
+  SALES_RECEIPT
+  PAYMENT // payment received from a customer
+  CREDIT_NOTE
+  REFUND // refund of a customer credit
+  ESTIMATE // never posts to the ledger
+  BILL
+  BILL_PAYMENT
+  EXPENSE // paid immediately from a bank or credit card account
+  CHEQUE
+  VENDOR_CREDIT
+}
+
+enum DocumentStatus {
+  POSTED
+  VOID
+  NON_POSTING // documents with no accounting effect (estimates)
+}
+
+enum EstimateStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  CLOSED // converted to an invoice
+}
+
+enum ItemType {
+  SERVICE
+  NON_INVENTORY
+}
+
+// ───────────────────── Tenancy and access ─────────────────────
+
+/// The bookkeeping firm (or business owner) that owns one or more companies.
+model Organization {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  companies Company[]
+  members   OrgMembership[]
+
+  @@map("organizations")
+}
+
+model User {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Always stored lower-case.
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  name         String
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  sessions       Session[]
+  orgMemberships OrgMembership[]
+  memberships    Membership[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// SHA-256 of the random token held in the browser cookie. The raw token is never stored.
+  tokenHash String   @unique @map("token_hash")
+  userId    String   @map("user_id") @db.Uuid
+  expiresAt DateTime @map("expires_at") @db.Timestamptz
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model OrgMembership {
+  userId         String  @map("user_id") @db.Uuid
+  organizationId String  @map("organization_id") @db.Uuid
+  role           OrgRole
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([userId, organizationId])
+  @@map("org_memberships")
+}
+
+model Company {
+  id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String  @map("organization_id") @db.Uuid
+  name           String
+  legalName      String? @map("legal_name")
+
+  /// Localisation pack (country rules live there, never in the core ledger — J5).
+  countryPack String @map("country_pack")
+
+  homeCurrency         String           @map("home_currency") @db.Char(3)
+  /// 1–12. Bangladesh default 7 (1 July – 30 June).
+  fiscalYearStartMonth Int              @map("fiscal_year_start_month") @db.SmallInt
+  /// DEFAULT basis for reports only; the ledger itself is always accrual (A9, H2).
+  accountingMethod     AccountingMethod @default(ACCRUAL) @map("accounting_method")
+  numberFormat         NumberFormat     @default(INTERNATIONAL) @map("number_format")
+  dateFormat           String           @default("DD/MM/YYYY") @map("date_format")
+
+  // IAS 1 presentation choices (G2, G3)
+  expenseAnalysis ExpenseAnalysis @default(FUNCTION) @map("expense_analysis")
+  ociPresentation OciPresentation @default(SINGLE_STATEMENT) @map("oci_presentation")
+
+  // IAS 7 classification policy, applied consistently every period (G5)
+  interestPaidClass      CashflowClass @default(OPERATING) @map("interest_paid_class")
+  interestReceivedClass  CashflowClass @default(INVESTING) @map("interest_received_class")
+  dividendsReceivedClass CashflowClass @default(INVESTING) @map("dividends_received_class")
+  dividendsPaidClass     CashflowClass @default(FINANCING) @map("dividends_paid_class")
+
+  // Contact details
+  address String?
+  phone   String?
+  email   String?
+
+  // Registration details — all optional at all times (L0.3, L1)
+  bin          String?
+  etin         String?
+  rjscNo       String? @map("rjsc_no")
+  tradeLicence String? @map("trade_licence")
+  vatCircle    String? @map("vat_circle")
+  taxCircle    String? @map("tax_circle")
+
+  /// Closing date lock (I2): entries dated ON OR BEFORE this date need an Admin
+  /// override with the closing password. Null = books are open.
+  closingDate         DateTime? @map("closing_date") @db.Date
+  closingPasswordHash String?   @map("closing_password_hash")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  documents        Document[]
+  journalEntries   JournalEntry[]
+  journalLines     JournalLine[]
+  closingOverrides ClosingOverride[]
+  customers        Customer[]
+  vendors          Vendor[]
+  sequences        Sequence[]
+  paymentTerms     PaymentTerm[]
+  items            Item[]
+  documentLines    DocumentLine[]
+  applications     Application[]
+
+  organization Organization     @relation(fields: [organizationId], references: [id])
+  memberships  Membership[]
+  features     CompanyFeature[]
+  accounts     Account[]
+  auditLogs    AuditLog[]
+
+  @@index([organizationId])
+  @@map("companies")
+}
+
+/// A user's role inside ONE company. No row = no access to that company.
+model Membership {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  role      Role
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@unique([userId, companyId])
+  @@index([companyId])
+  @@map("memberships")
+}
+
+/// Optional feature switches (L0). No row, or enabled = false, means OFF.
+model CompanyFeature {
+  companyId    String    @map("company_id") @db.Uuid
+  /// Feature code defined by the company's localisation pack (e.g. VAT, VDS).
+  feature      String
+  enabled      Boolean   @default(false)
+  /// Applies from this date forward only; never changes earlier postings (L0.4).
+  enabledFrom  DateTime? @map("enabled_from") @db.Date
+  disabledFrom DateTime? @map("disabled_from") @db.Date
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@id([companyId, feature])
+  @@map("company_features")
+}
+
+/// Append-only audit trail (A7): who, when, what changed, old value, new value.
+model AuditLog {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId  String   @map("company_id") @db.Uuid
+  userId     String?  @map("user_id") @db.Uuid
+  at         DateTime @default(now()) @db.Timestamptz
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String   @map("entity_id")
+  summary    String
+  oldValue   Json?    @map("old_value")
+  newValue   Json?    @map("new_value")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@index([companyId, at])
+  @@index([companyId, entityType, entityId])
+  @@map("audit_log")
+}
+
+// ───────────────── Chart of Accounts reference data (global) ─────────────────
+
+/// QBO's 15 account types.
+model AccountType {
+  code          String        @id
+  name          String
+  class         AccountClass
+  normalBalance NormalBalance @map("normal_balance")
+  sortOrder     Int           @map("sort_order")
+
+  detailTypes DetailType[]
+  accounts    Account[]
+
+  @@map("account_types")
+}
+
+/// Detail types, each carrying the DEFAULT presentation mapping for new accounts.
+model DetailType {
+  code                     String        @id
+  accountTypeCode          String        @map("account_type_code")
+  name                     String
+  defaultLineItemCode      String        @map("default_line_item_code")
+  /// Current vs non-current; null for equity / income / expense.
+  defaultIsCurrent         Boolean?      @map("default_is_current")
+  defaultCashflowClass     CashflowClass @map("default_cashflow_class")
+  /// Contra accounts carry the opposite normal balance of their type (B).
+  defaultIsContra          Boolean       @default(false) @map("default_is_contra")
+  defaultExpenseNatureCode String?       @map("default_expense_nature_code")
+  sortOrder                Int           @map("sort_order")
+
+  accountType   AccountType       @relation(fields: [accountTypeCode], references: [code])
+  lineItem      StatementLineItem @relation(fields: [defaultLineItemCode], references: [code])
+  expenseNature ExpenseNature?    @relation(fields: [defaultExpenseNatureCode], references: [code])
+  accounts      Account[]
+
+  @@map("detail_types")
+}
+
+/// IAS 1 line items an account can be mapped to (configuration data, J3).
+model StatementLineItem {
+  code      String    @id
+  statement Statement
+  label     String
+  sortOrder Int       @map("sort_order")
+
+  detailTypes DetailType[]
+  accounts    Account[]
+
+  @@map("statement_line_items")
+}
+
+/// Expense "by nature" categories (IAS 1), used for the by-nature P&L and notes.
+model ExpenseNature {
+  code      String @id
+  label     String
+  sortOrder Int    @map("sort_order")
+
+  detailTypes DetailType[]
+  accounts    Account[]
+
+  @@map("expense_natures")
+}
+
+// ───────────────────── Chart of Accounts (per company) ─────────────────────
+
+model Account {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId   String  @map("company_id") @db.Uuid
+  code        String
+  name        String
+  description String?
+
+  accountTypeCode String  @map("account_type_code")
+  detailTypeCode  String  @map("detail_type_code")
+  parentId        String? @map("parent_id") @db.Uuid
+
+  currency String  @db.Char(3)
+  isActive Boolean @default(true) @map("is_active")
+  isContra Boolean @default(false) @map("is_contra")
+
+  /// Set on system accounts (AR, AP, Retained Earnings, …). They are created
+  /// automatically and can never be deleted or deactivated (D3).
+  systemRole String? @map("system_role")
+
+  // Presentation mapping (D2)
+  lineItemCode      String        @map("line_item_code")
+  isCurrent         Boolean?      @map("is_current")
+  expenseNatureCode String?       @map("expense_nature_code")
+  cashflowClass     CashflowClass @map("cashflow_class")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  company          Company           @relation(fields: [companyId], references: [id])
+  accountType      AccountType       @relation(fields: [accountTypeCode], references: [code])
+  detailType       DetailType        @relation(fields: [detailTypeCode], references: [code])
+  lineItem         StatementLineItem @relation(fields: [lineItemCode], references: [code])
+  expenseNature    ExpenseNature?    @relation(fields: [expenseNatureCode], references: [code])
+  // Composite foreign key (company_id, parent_id) → (company_id, id): a parent
+  // account can never belong to another company.
+  parent           Account?          @relation("AccountTree", fields: [companyId, parentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  children         Account[]         @relation("AccountTree")
+  items            Item[]
+  documentLines    DocumentLine[]
+  depositDocuments Document[]        @relation("DocumentDepositAccount")
+  journalLines     JournalLine[]
+
+  @@unique([companyId, code])
+  @@unique([companyId, id])
+  @@unique([companyId, systemRole])
+  @@index([companyId, accountTypeCode])
+  @@map("accounts")
+}
+
+// ───────────────────────── Sub-ledger parties ─────────────────────────
+// Minimal in Phase 2 (so control-account rules are enforceable in the ledger);
+// extended with contact, tax and terms fields in Phases 3 and 4.
+
+model Customer {
+  id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String  @map("company_id") @db.Uuid
+  /// Display name, unique within the company (as in QBO).
+  name      String
+  isActive  Boolean @default(true) @map("is_active")
+
+  email          String?
+  phone          String?
+  billingAddress String? @map("billing_address")
+  notes          String?
+  termsId        String? @map("terms_id") @db.Uuid
+
+  // Registration details — optional at all times (L0.3, L1)
+  bin             String?
+  tin             String?
+  isVatRegistered Boolean? @map("is_vat_registered")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  company      Company       @relation(fields: [companyId], references: [id])
+  terms        PaymentTerm?  @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  journalLines JournalLine[]
+  documents    Document[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, name])
+  @@map("customers")
+}
+
+model PaymentTerm {
+  id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String  @map("company_id") @db.Uuid
+  name      String
+  dueDays   Int     @map("due_days")
+  isActive  Boolean @default(true) @map("is_active")
+
+  company   Company    @relation(fields: [companyId], references: [id])
+  customers Customer[]
+  vendors   Vendor[]
+  documents Document[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, name])
+  @@map("payment_terms")
+}
+
+/// Products and services sold. Inventory items arrive in Phase 8.
+model Item {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String   @map("company_id") @db.Uuid
+  type            ItemType
+  name            String
+  sku             String?
+  description     String?
+  salesPrice      Decimal? @map("sales_price") @db.Decimal(19, 4)
+  /// Account credited when the item is sold.
+  incomeAccountId String   @map("income_account_id") @db.Uuid
+  isActive        Boolean  @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  company       Company        @relation(fields: [companyId], references: [id])
+  incomeAccount Account        @relation(fields: [companyId, incomeAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  documentLines DocumentLine[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, name])
+  @@map("items")
+}
+
+model Vendor {
+  id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String  @map("company_id") @db.Uuid
+  /// Display name, unique within the company (as in QBO).
+  name      String
+  isActive  Boolean @default(true) @map("is_active")
+
+  email   String?
+  phone   String?
+  address String?
+  notes   String?
+  termsId String? @map("terms_id") @db.Uuid
+
+  // Registration details — optional at all times (L0.3, L1)
+  bin             String?
+  tin             String?
+  isVatRegistered Boolean? @map("is_vat_registered")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  company      Company       @relation(fields: [companyId], references: [id])
+  terms        PaymentTerm?  @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  journalLines JournalLine[]
+  documents    Document[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, name])
+  @@map("vendors")
+}
+
+// ───────────────────────────── Ledger ─────────────────────────────
+
+/// Per-company running numbers (ledger entry numbers, document numbers).
+model Sequence {
+  companyId String @map("company_id") @db.Uuid
+  key       String
+  lastNo    Int    @map("last_no")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@id([companyId, key])
+  @@map("sequences")
+}
+
+/// A source document (A6). The header may be updated; its accounting effect
+/// lives ONLY in journal entries, which are immutable.
+model Document {
+  id        String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String         @map("company_id") @db.Uuid
+  type      DocumentType
+  docNo     String         @map("doc_no")
+  docDate   DateTime       @map("doc_date") @db.Date
+  status    DocumentStatus @default(POSTED)
+  /// Increases by one on every edit; each version has its own journal entry.
+  version   Int            @default(1)
+
+  currency     String  @db.Char(3)
+  exchangeRate Decimal @default(1) @map("exchange_rate") @db.Decimal(18, 8)
+  memo         String?
+
+  // ── Sales / purchase fields (null on manual journals) ──
+  vendorId         String?         @map("vendor_id") @db.Uuid
+  customerId       String?         @map("customer_id") @db.Uuid
+  dueDate          DateTime?       @map("due_date") @db.Date
+  termsId          String?         @map("terms_id") @db.Uuid
+  /// Bank or Undeposited Funds account the money went into / came out of.
+  depositAccountId String?         @map("deposit_account_id") @db.Uuid
+  paymentMethod    String?         @map("payment_method")
+  referenceNo      String?         @map("reference_no")
+  billingAddress   String?         @map("billing_address")
+  message          String?
+  /// Document total in transaction currency.
+  total            Decimal         @default(0) @db.Decimal(19, 4)
+  /// Invoice: amount still unpaid. Payment / credit note: amount not yet applied.
+  balance          Decimal         @default(0) @db.Decimal(19, 4)
+  estimateStatus   EstimateStatus? @map("estimate_status")
+  /// The estimate an invoice was created from.
+  convertedFromId  String?         @map("converted_from_id") @db.Uuid
+
+  /// The journal entry that currently represents this document (A6).
+  currentJournalEntryId String? @map("current_journal_entry_id") @db.Uuid
+
+  createdBy String    @map("created_by") @db.Uuid
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  voidedAt  DateTime? @map("voided_at") @db.Timestamptz
+  voidedBy  String?   @map("voided_by") @db.Uuid
+
+  customer            Customer?      @relation(fields: [companyId, customerId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  vendor              Vendor?        @relation(fields: [companyId, vendorId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  terms               PaymentTerm?   @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  depositAccount      Account?       @relation("DocumentDepositAccount", fields: [companyId, depositAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  convertedFrom       Document?      @relation("EstimateConversion", fields: [companyId, convertedFromId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  convertedTo         Document[]     @relation("EstimateConversion")
+  lines               DocumentLine[]
+  applicationsFrom    Application[]  @relation("ApplicationSource")
+  applicationsTo      Application[]  @relation("ApplicationTarget")
+  company             Company        @relation(fields: [companyId], references: [id])
+  currentJournalEntry JournalEntry?  @relation("DocumentCurrentEntry", fields: [companyId, currentJournalEntryId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  journalEntries      JournalEntry[] @relation("EntrySource")
+
+  @@unique([companyId, id])
+  @@unique([companyId, type, docNo])
+  @@unique([companyId, currentJournalEntryId])
+  @@index([companyId, customerId])
+  @@index([companyId, type, docDate])
+  @@map("documents")
+}
+
+/// One balanced, immutable journal entry (A1, A2, A7). Written only by postTransaction().
+model JournalEntry {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  entryNo   Int      @map("entry_no")
+  entryDate DateTime @map("entry_date") @db.Date
+  /// Transaction currency of every line in the entry.
+  currency  String   @db.Char(3)
+
+  // Link back to the source document (A6)
+  sourceType    DocumentType @map("source_type")
+  sourceId      String       @map("source_id") @db.Uuid
+  sourceVersion Int          @map("source_version")
+  memo          String?
+
+  /// A reversal mirrors another entry (edit / void). An entry can be reversed once.
+  isReversal      Boolean @default(false) @map("is_reversal")
+  reversesEntryId String? @map("reverses_entry_id") @db.Uuid
+
+  /// Required by the database when entry_date is on or before the closing date (I2).
+  closingOverrideId String? @map("closing_override_id") @db.Uuid
+
+  postedBy String   @map("posted_by") @db.Uuid
+  postedAt DateTime @default(now()) @map("posted_at") @db.Timestamptz
+
+  company         Company          @relation(fields: [companyId], references: [id])
+  source          Document         @relation("EntrySource", fields: [companyId, sourceId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  currentFor      Document?        @relation("DocumentCurrentEntry")
+  reverses        JournalEntry?    @relation("Reversal", fields: [companyId, reversesEntryId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  reversedBy      JournalEntry?    @relation("Reversal")
+  closingOverride ClosingOverride? @relation(fields: [closingOverrideId], references: [id], onDelete: Restrict)
+  lines           JournalLine[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, entryNo])
+  @@unique([companyId, reversesEntryId])
+  @@index([companyId, entryDate])
+  @@index([companyId, sourceId])
+  @@map("journal_entries")
+}
+
+model JournalLine {
+  id             String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId      String @map("company_id") @db.Uuid
+  journalEntryId String @map("journal_entry_id") @db.Uuid
+  lineNo         Int    @map("line_no")
+  accountId      String @map("account_id") @db.Uuid
+
+  // Transaction-currency amounts: debit OR credit, never both, never negative (A5).
+  debit        Decimal @default(0) @db.Decimal(19, 4)
+  credit       Decimal @default(0) @db.Decimal(19, 4)
+  currency     String  @db.Char(3)
+  exchangeRate Decimal @map("exchange_rate") @db.Decimal(18, 8)
+  // Home-currency amounts. An FX or rounding line can be home-currency only.
+  homeDebit    Decimal @default(0) @map("home_debit") @db.Decimal(19, 4)
+  homeCredit   Decimal @default(0) @map("home_credit") @db.Decimal(19, 4)
+
+  /// Copied from the entry by the database, for fast date-range reports.
+  entryDate DateTime @map("entry_date") @db.Date
+
+  // Sub-ledger party: required on AR lines (customer) and AP lines (vendor) — E1.
+  customerId String? @map("customer_id") @db.Uuid
+  vendorId   String? @map("vendor_id") @db.Uuid
+
+  description String?
+
+  company  Company      @relation(fields: [companyId], references: [id])
+  entry    JournalEntry @relation(fields: [companyId, journalEntryId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  account  Account      @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  customer Customer?    @relation(fields: [companyId, customerId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  vendor   Vendor?      @relation(fields: [companyId, vendorId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([journalEntryId, lineNo])
+  @@index([companyId, accountId, entryDate])
+  @@index([companyId, entryDate])
+  @@index([companyId, customerId])
+  @@index([companyId, vendorId])
+  @@map("journal_lines")
+}
+
+/// Log of every posting allowed into a closed period (I2). Append-only.
+model ClosingOverride {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  at          DateTime @default(now()) @db.Timestamptz
+  reason      String
+  /// The closing date in force, and the date posted into, at the time.
+  closingDate DateTime @map("closing_date") @db.Date
+  entryDate   DateTime @map("entry_date") @db.Date
+
+  company Company        @relation(fields: [companyId], references: [id])
+  entries JournalEntry[]
+
+  @@index([companyId, at])
+  @@map("closing_overrides")
+}
+
+// ───────────────────────── Sales documents ─────────────────────────
+
+/// A line of a sales document. Lines may be replaced when the document is
+/// edited; the permanent record is the journal entries and the audit log.
+model DocumentLine {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId   String  @map("company_id") @db.Uuid
+  documentId  String  @map("document_id") @db.Uuid
+  lineNo      Int     @map("line_no")
+  itemId      String? @map("item_id") @db.Uuid
+  /// Account credited (debited on a credit note). Usually the item's income account.
+  accountId   String  @map("account_id") @db.Uuid
+  description String?
+  quantity    Decimal @db.Decimal(19, 4)
+  unitPrice   Decimal @map("unit_price") @db.Decimal(19, 4)
+  amount      Decimal @db.Decimal(19, 4)
+
+  company  Company  @relation(fields: [companyId], references: [id])
+  document Document @relation(fields: [companyId, documentId], references: [companyId, id], onDelete: Cascade, onUpdate: Restrict)
+  item     Item?    @relation(fields: [companyId, itemId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  account  Account  @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([documentId, lineNo])
+  @@index([companyId, documentId])
+  @@map("document_lines")
+}
+
+/// Settlement: how much of a credit (payment or credit note) is applied to a
+/// debit (invoice, or a refund of the credit), and on which date. This table
+/// drives open balances, AR ageing and, from Phase 7, cash-basis reports (H4).
+model Application {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  sourceDocumentId String   @map("source_document_id") @db.Uuid
+  targetDocumentId String   @map("target_document_id") @db.Uuid
+  amount           Decimal  @db.Decimal(19, 4)
+  appliedDate      DateTime @map("applied_date") @db.Date
+  createdBy        String   @map("created_by") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  company Company  @relation(fields: [companyId], references: [id])
+  source  Document @relation("ApplicationSource", fields: [companyId, sourceDocumentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  target  Document @relation("ApplicationTarget", fields: [companyId, targetDocumentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([sourceDocumentId, targetDocumentId])
+  @@index([companyId, targetDocumentId])
+  @@map("applications")
+}

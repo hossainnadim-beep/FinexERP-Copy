@@ -1,0 +1,490 @@
+# Project: Cloud Accounting Software (QuickBooks Online–style)
+
+## What this project is
+A multi-company (multi-tenant) cloud accounting web app for small/medium businesses
+and bookkeeping firms that manage many client companies from one login.
+It must behave like QuickBooks Online (QBO) for day-to-day bookkeeping, work for
+Bangladeshi companies out of the box, and still serve international clients.
+
+Statutory financial statements follow the currently effective IFRS Accounting
+Standards as adopted by the Financial Reporting Council (FRC) Bangladesh, with
+presentation under IAS 1 "Presentation of Financial Statements" and cash flows
+under IAS 7 "Statement of Cash Flows".
+
+## Tech stack
+- Next.js (App Router) + TypeScript + Tailwind CSS + shadcn/ui
+- PostgreSQL + Prisma ORM
+- Vitest (unit tests), Playwright (user-flow tests)
+
+## Scope (build in phases, never all at once)
+1. Foundation: auth, multi-company tenancy, users/roles, company settings,
+   Chart of Accounts with a default Bangladesh template
+2. Ledger engine: `postTransaction()`, manual journals, Trial Balance, General Ledger
+3. Sales: customers, products/services, invoices, receive payments, sales
+   receipts, credit notes, estimates, AR ageing
+4. Purchases: vendors, bills, pay bills, expenses, cheques, vendor credits, AP ageing
+5. Banking: CSV/OFX import, bank rules, matching, reconciliation
+6. Tax: OPTIONAL tax engine + optional Bangladesh VAT/VDS/TDS features (section L)
+7. Reports: P&L, Balance Sheet, Cash Flow, comparatives, cash/accrual toggle,
+   PDF/Excel export, dashboard, audit log viewer
+8. Inventory (FIFO / weighted average) and multi-currency
+
+---
+
+# NON-NEGOTIABLE ACCOUNTING RULES
+
+**What is mandatory and what is optional**
+- **Sections A to K are MANDATORY.** They apply to every transaction, in
+  every company, at all times, based on the currently effective IFRS
+  Accounting Standards. No user, role, company setting or feature switch can
+  turn them off, bypass them or weaken them.
+- **VAT and other tax features (section L2–L5) are OPTIONAL.** They are OFF
+  by default and are switched on per company by the user, as with "Set up
+  sales tax" in QBO. A company with tax switched off must be able to do
+  complete, correct bookkeeping with no tax fields, prompts or accounts.
+- When an optional feature is ON, every posting it creates must still obey
+  sections A to K in full.
+
+## A. Double-entry system
+1. Every transaction creates ONE journal entry with at least two lines.
+2. Total debits MUST equal total credits for every journal entry, in both
+   transaction currency and home currency. Reject unbalanced entries.
+3. Enforce balance in the service layer AND with a database check/trigger.
+   The UI check is only a convenience, never the only check.
+4. All postings go through ONE service: `postTransaction()`. No module
+   (invoices, bills, banking, payroll, etc.) writes to journal tables directly.
+5. Each journal line has: company_id, account_id, debit OR credit (never both,
+   never negative), currency, exchange_rate, home-currency amount, date,
+   source document type + ID, optional customer/vendor/item/class/location.
+6. Every source document stores a link to its journal entry, and every journal
+   entry links back to its source document (full drill-down both ways).
+7. Posted entries are never hard-deleted or silently changed. Edit = reverse
+   the old entry + post a new one (or keep a versioned history). Void = post a
+   reversing entry. Everything is recorded in the audit log (who, when, what
+   changed, old value, new value).
+8. Rounding differences from tax or FX are posted to a dedicated
+   "Rounding Differences" account, never absorbed silently.
+9. The ledger is always recorded on the ACCRUAL basis. Cash basis is a
+   reporting view calculated from the same ledger (section H). There is never
+   a second set of books.
+
+## B. Normal balances
+| Account type | Increase | Decrease | Normal balance |
+|---|---|---|---|
+| Asset | Debit | Credit | Debit |
+| Expense | Debit | Credit | Debit |
+| Drawings / Dividends | Debit | Credit | Debit |
+| Liability | Credit | Debit | Credit |
+| Equity | Credit | Debit | Credit |
+| Income / Revenue | Credit | Debit | Credit |
+Contra accounts (e.g. Accumulated Depreciation, Allowance for Expected Credit
+Losses, Sales Returns) carry the opposite normal balance of their parent type.
+Accounts with an abnormal balance must be flagged in reports, not hidden.
+
+## C. Accounting equation
+1. The system must ALWAYS satisfy:
+   **Assets = Liabilities + Equity**
+   Expanded during a period:
+   **Assets = Liabilities + Opening Equity + Capital introduced + Income
+   − Expenses − Drawings/Dividends ± Other Comprehensive Income**
+2. Build an automated integrity check `verifyAccountingEquation(companyId, date)`
+   that runs:
+   - after every posting batch (in tests),
+   - before any report is generated,
+   - on demand from an admin "Data Integrity" screen.
+3. If the equation or the trial balance fails, block report generation, show
+   the difference, and list the entries causing it. Never "plug" a difference.
+4. The equation must hold on BOTH bases: the cash-basis Balance Sheet must
+   also balance (the cash-basis adjustments flow through net income/equity).
+
+## D. Chart of Accounts structure
+1. Every account has: type (Asset/Liability/Equity/Income/Expense), detail
+   type, code, name, parent (for sub-accounts), currency, active flag.
+   Account types and detail types mirror QBO (Bank, Accounts Receivable,
+   Other Current Assets, Fixed Assets, Other Assets, Accounts Payable,
+   Credit Card, Other Current Liabilities, Long-Term Liabilities, Equity,
+   Income, Cost of Goods Sold, Expenses, Other Income, Other Expense).
+2. Every account is mapped to:
+   - its financial statement line item (Statement of Financial Position or
+     Statement of Profit or Loss / OCI),
+   - current vs non-current classification (assets and liabilities),
+   - P&L presentation group for income/expense accounts (IAS 1): Revenue,
+     Cost of Sales, Other Income, Distribution Costs, Administrative Expenses,
+     Other Expenses, Finance Income, Finance Costs, Share of Profit of
+     Associates/JVs, Income Tax Expense, Discontinued Operations,
+     Other Comprehensive Income,
+   - expense nature (e.g. employee benefits, depreciation, raw materials) so
+     expenses can be shown by nature or by function,
+   - Statement of Cash Flows classification: Operating, Investing, Financing,
+     or Cash & Cash Equivalents.
+3. System accounts (Accounts Receivable, Accounts Payable, Inventory, Retained
+   Earnings, Opening Balance Equity, Undeposited Funds, FX Gain/Loss,
+   Rounding) are created automatically and cannot be deleted.
+   VAT/tax accounts are created only when the company switches the relevant
+   tax feature on (section L).
+4. An account with transactions can be deactivated but never deleted.
+
+## E. Sub-ledgers and control accounts
+1. AR, AP, Inventory, Fixed Assets and Bank are control accounts. A manual
+   journal line to AR must name a customer and a line to AP must name a vendor
+   (as in QBO). Inventory quantity changes only through item transactions.
+2. These must always reconcile on the accrual basis (build checks and a
+   reconciliation report):
+   - Sum of customer balances (AR Ageing) = AR control account balance
+   - Sum of vendor balances (AP Ageing) = AP control account balance
+   - Inventory valuation report = Inventory control account balance
+   - Fixed asset register (cost − accumulated depreciation) = Fixed asset accounts
+   - Reconciled bank balance = bank statement balance
+
+## F. Recognition and measurement (key IFRS standards)
+- **Revenue (IFRS 15):** recognise when the performance obligation is
+  satisfied (on invoice/delivery date, not payment date, under accrual basis).
+  Unearned amounts go to Contract Liabilities (Deferred Revenue).
+- **Inventory (IAS 2):** cost formulas FIFO or Weighted Average only
+  (LIFO is not permitted). Support write-down to net realisable value.
+  COGS is posted automatically when inventory is sold.
+- **Property, plant & equipment (IAS 16):** capitalise at cost; depreciation
+  (straight-line / reducing balance) posted by scheduled journals.
+- **Financial instruments (IFRS 9):** support Allowance for Expected Credit
+  Losses on receivables (contra-asset), not direct write-off only.
+- **Foreign currency (IAS 21):** record at the transaction-date rate; on
+  settlement post realised FX gain/loss; at period end revalue monetary items
+  (receivables, payables, bank, loans) at the closing rate and post unrealised
+  FX gain/loss. Non-monetary items stay at historical rate.
+- **Income taxes (IAS 12):** current tax expense/payable accounts; deferred
+  tax accounts available (can be manual journals in early versions).
+- **Employee benefits (IAS 19):** accounts for salaries payable, provident
+  fund, gratuity and other benefit obligations.
+- **Errors and policy changes (IAS 8):** prior-period corrections adjust
+  opening retained earnings, not current-period profit.
+- **Leases (IFRS 16):** right-of-use asset and lease liability accounts
+  available (manual journals acceptable in early versions).
+
+## G. Financial statements and how they interlink
+The system produces a complete set of financial statements, all derived from
+the general ledger only. The IFRS (statutory) set is ALWAYS on the accrual
+basis, because IAS 1 requires accrual accounting for everything except cash
+flow information.
+
+1. **Statement of Financial Position (Balance Sheet) — IAS 1**
+   - Current and non-current assets and liabilities shown separately
+     (current = expected to be realised/settled within 12 months or the
+     normal operating cycle).
+   - Minimum line items include: PPE, intangible assets, investments,
+     inventories, trade and other receivables, cash and cash equivalents,
+     trade and other payables, provisions, borrowings, current and deferred
+     tax, share capital and reserves.
+   - Equity: share capital, retained earnings, other reserves, current-period
+     profit (until closed).
+2. **Statement of Profit or Loss — IAS 1**
+   - Minimum line items: Revenue, Finance costs, Share of profit or loss of
+     associates/JVs, Tax expense, Discontinued operations, Profit or loss.
+   - Expenses analysed by nature OR by function (company setting). If by
+     function, disclose depreciation, amortisation and employee benefits
+     expense by nature in the notes.
+   - Default layout (by function): Revenue − Cost of Sales = Gross Profit;
+     + Other Income − Distribution − Administrative − Other Expenses =
+     Operating Profit; + Finance Income − Finance Costs ± Share of
+     Associates = Profit Before Tax; − Income Tax = Profit from Continuing
+     Operations; ± Discontinued Operations = Profit for the Period.
+     ("Operating profit" is a commonly used subtotal, not an IAS 1 requirement.)
+3. **Statement of Comprehensive Income — IAS 1:** profit or loss + other
+   comprehensive income = total comprehensive income. OCI split into items
+   that will be reclassified to profit or loss and items that will not.
+   Single statement or two statements (company setting).
+4. **Statement of Changes in Equity:** opening balance + profit + OCI +
+   capital introduced − dividends/drawings ± prior-period adjustments =
+   closing balance, per equity component.
+5. **Statement of Cash Flows — IAS 7**
+   - Cash flows classified as Operating, Investing and Financing.
+   - Indirect method (default) starts from **profit before tax** (or profit
+     or loss), adjusted for non-cash items and working capital changes;
+     direct method also available.
+   - Interest paid, interest received, dividends received and dividends
+     paid: classification is a company policy setting (operating, investing
+     or financing) and must be applied consistently every period.
+     Default: interest paid → Operating; interest and dividends received →
+     Investing; dividends paid → Financing.
+   - Income taxes paid → Operating unless specifically linked to investing
+     or financing activities.
+6. **Notes support:** accounting policies, account-level breakdowns, and
+   expenses by nature.
+
+There are two report families:
+- **Management reports (QBO style):** Profit and Loss, Balance Sheet, Trial
+  Balance, General Ledger, etc., in QBO layout, each with the Cash/Accrual
+  toggle (section H).
+- **IFRS statements:** the five statements above in IAS 1 / IAS 7 layout,
+  accrual only, with comparatives.
+
+### Mandatory interlink checks (automated, tested)
+- Trial Balance total debits = total credits (on both bases).
+- Balance Sheet: Total Assets = Total Liabilities + Total Equity (on both bases).
+- Profit or loss in the P&L = profit in the Statement of Changes in Equity
+  = movement in retained earnings / current-year earnings in the Balance Sheet.
+- Total comprehensive income flows into equity.
+- Closing cash in the Cash Flow statement = cash and cash equivalents in the
+  Balance Sheet; opening cash = prior-period closing cash.
+- Closing balances of one period = opening balances of the next period.
+- Sub-ledgers = control accounts (section E).
+If any check fails, the report shows a clear error. It must never display
+statements that do not tie.
+
+## H. Cash basis and accrual basis (must behave like QuickBooks Online)
+1. **One ledger, two views.** Transactions are entered once. The basis is
+   chosen at report time, never at data-entry time.
+2. **Company setting "Accounting method"** (Accrual or Cash) sets the DEFAULT
+   for reports. Every supported report has a Cash/Accrual toggle that
+   overrides the default for that run, and the choice can be saved with a
+   customised report.
+3. **Accrual view:** income is counted on the invoice date and expenses on
+   the bill date, whether or not money has moved.
+4. **Cash view:**
+   - Invoice income is counted only when, and to the extent that, payment is
+     received, dated on the payment date.
+   - Bill expenses are counted only when, and to the extent that, the bill
+     is paid, dated on the payment date.
+   - A partial payment is spread proportionally across the lines of the
+     invoice or bill.
+   - Credit notes and vendor credits take effect when applied or refunded.
+   - Sales receipts, expenses, cheques, deposits, transfers and card charges
+     look the same on both bases (cash moves at the same moment).
+   - Manual journal entries appear on both bases exactly as entered.
+   - Payments received but not yet applied to an invoice show as
+     "Unapplied Cash Payment Income"; bill payments not yet applied show as
+     "Unapplied Cash Bill Payment Expense".
+5. **Cash-basis Balance Sheet:** the unpaid income/expense portion of open
+   invoices and bills is removed, so AR and AP normally show nil. Lines on
+   an invoice or bill that are coded to Balance Sheet accounts (e.g. a fixed
+   asset or a loan) are NOT removed, so a residual AR/AP balance can appear.
+   This matches QBO and is expected, not a bug.
+6. **Reports with the toggle:** Profit and Loss (all variants), Balance
+   Sheet (all variants), Trial Balance, General Ledger, Journal, Transaction
+   Detail by Account, Sales/Expense summary reports, Budget vs Actuals.
+7. **Reports that are always open-item (no toggle):** AR Ageing, AP Ageing,
+   Open Invoices, Unpaid Bills, Customer/Vendor Balance, Statements.
+8. **Tax reporting basis is a SEPARATE setting** from the accounting method
+   (as in QBO), and exists only when a tax feature is switched on. For
+   Bangladesh VAT the default is accrual (invoice basis).
+9. **Label every report** with its basis in the header ("Accrual basis" /
+   "Cash basis"). Cash-basis output is a management/special-purpose report
+   and must never be labelled as IFRS-compliant.
+10. **Edge cases — ASK ME before coding, do not guess:** inventory/COGS
+    timing on the cash basis, discounts, taxes on partly paid invoices,
+    retainers/deposits, FX gain/loss on the cash basis, and write-offs.
+    I will check each one against a real QBO company and give you the
+    expected figures.
+11. **Tests:** for every scenario, assert the accrual result AND the cash
+    result (unpaid, partly paid, fully paid, paid in a later period, credit
+    note applied, unapplied payment, bill with a Balance Sheet line).
+
+## I. Period close and comparatives
+1. Year-end close is automatic (QBO style): at fiscal year end, net
+   income/expense balances roll into Retained Earnings. The P&L for a new year
+   starts at zero; no manual closing entry required.
+2. Closing date lock: no posting, editing or deleting before the closing date
+   without admin override + password, and every override is logged.
+3. All statements support comparative periods (prior period/prior year),
+   because IFRS requires comparative information.
+
+## J. Data and system rules
+1. Money is never stored as floating point. Use integer minor units or
+   DECIMAL(19,4); exchange rates DECIMAL(18,8).
+2. Tenant isolation: every table has company_id, and every query filters by it.
+3. Report layouts follow IAS 1 and IAS 7. Keep presentation mapping
+   (account → line item / category) as configuration data, not hard-coded
+   logic, so new presentation standards can be added later without
+   changing posting logic.
+4. Every report can drill down: line item → accounts → journal entries →
+   source document.
+5. Country rules (tax, forms, formats) live in a localisation module chosen
+   per company. Nothing Bangladesh-specific is hard-coded in the core ledger.
+
+## K. Required tests for posting logic
+Write automated tests (Vitest) that confirm, for every transaction type:
+- the exact accounts debited and credited, with tax OFF (e.g. "invoice
+  posts Dr AR, Cr Revenue" and nothing else) and with tax ON (e.g. "invoice
+  with VAT posts Dr AR, Cr Revenue, Cr Output VAT Payable"),
+- the entry balances,
+- the accounting equation still holds afterwards,
+- all interlink checks in section G still pass,
+- accrual and cash reports both give the expected figures (section H).
+Include multi-currency, partial payment, credit note, void and edit cases.
+
+---
+
+# L. BANGLADESH LOCALISATION (default country pack, tax parts OPTIONAL)
+
+All rates, thresholds, section references and form layouts below are
+CONFIGURATION DATA with effective dates, editable by an admin, because the
+Finance Act changes them every year. Never hard-code a rate. If a rate or
+rule is needed and I have not supplied it, ASK ME.
+
+## L0. Optional feature switches (per company, all OFF by default)
+| Switch | Turns on | Needs |
+|---|---|---|
+| VAT | L2: tax codes, VAT/SD accounts, VAT fields on transactions | — |
+| VDS | L3: VAT deduction at source on payments | VAT on |
+| Mushak forms | L5: registers, tax invoice, return working paper | VAT on |
+| Income tax withholding (TDS/AIT) | L4 | — |
+
+Rules for the switches:
+1. With a switch OFF, its fields, columns, menus, reports and accounts are
+   hidden, nothing is validated or required, and transactions post with no
+   tax lines.
+2. With VAT ON, tax is still optional per transaction and per line: the
+   user picks a tax code or leaves it as "No VAT". The system never forces
+   a tax code and never blocks saving because tax is missing.
+3. VAT-registration details (BIN, VAT circle) on the company, customers and
+   vendors are optional fields at all times.
+4. Switching a feature ON creates its accounts and applies from that date
+   forward only. It never changes transactions already posted.
+5. A feature can be switched OFF only for future transactions. Existing tax
+   postings, balances and reports stay intact and viewable, and accounts
+   with balances are kept.
+6. Mushak-6.3 is used as the invoice template only when Mushak forms are ON;
+   otherwise the standard invoice template is used.
+
+## L1. Company defaults
+- Home currency BDT (৳), two decimals; number format option for
+  lakh/crore grouping (1,00,000 / 1,00,00,000) as well as international.
+- Date format DD/MM/YYYY. Language English, with Bangla labels as a later option.
+- Fiscal year default 1 July – 30 June; allow 1 January – 31 December
+  (banks, insurers, NBFIs, some multinational subsidiaries).
+- Company profile fields (all optional): BIN (VAT registration), e-TIN,
+  RJSC registration number, trade licence, VAT circle/commissionerate,
+  tax circle/zone.
+- Customer and vendor fields (all optional): BIN, TIN, registered address,
+  VAT-registered yes/no, withholding category.
+- Payment methods include cash, cheque, bank transfer (BEFTN/RTGS/NPSB)
+  and mobile financial services (bKash, Nagad, Rocket) as bank-type accounts.
+
+## L2. VAT and Supplementary Duty — OPTIONAL (VAT & SD Act 2012, VAT & SD Rules 2016)
+Applies only when the VAT switch is ON.
+- Tax codes for: standard rate, reduced/specific rates, zero-rated
+  (exports), exempt, Supplementary Duty (SD), and VAT on imports.
+- Separate ledger accounts: Output VAT Payable, Input VAT Receivable
+  (rebatable), Non-rebatable Input VAT (goes to cost/expense), SD Payable,
+  VAT Current Account, Advance Tax (AT) paid at import, VDS Payable,
+  VDS Receivable.
+- Input VAT is claimable only when the rebate conditions are met (valid
+  Mushak-6.3, within the allowed period, not on the non-rebatable list).
+  Each purchase line carries a "rebatable yes/no" flag.
+- Tax-inclusive and tax-exclusive pricing both supported.
+- SD is calculated before VAT; VAT base includes SD.
+
+## L3. VAT Deducted at Source (VDS) — OPTIONAL
+Applies only when the VDS switch is ON.
+- When the company is a withholding entity, bill payment splits into: net
+  paid to vendor + VDS Payable to government. Posting: Dr AP, Cr Bank,
+  Cr VDS Payable.
+- When a customer deducts VDS from us: Dr Bank, Dr VDS Receivable, Cr AR.
+- Track Mushak-6.6 certificates issued and received, with treasury challan
+  number and date, and a report of certificates outstanding.
+
+## L4. Income tax withholding — OPTIONAL (Income Tax Act 2023)
+Applies only when the income tax withholding switch is ON.
+- TDS on vendor payments by configurable category and rate (contractors,
+  suppliers, professional services, rent, commission, etc.), with
+  thresholds and higher rates where the payee has no proof of return
+  submission. Posting: Dr AP, Cr Bank, Cr TDS Payable.
+- Tax deducted from us by customers, and Advance Income Tax (AIT) paid at
+  import or on other sources, post to Advance Income Tax (asset), to be
+  adjusted against the year's tax liability.
+- One payment can carry BOTH VDS and TDS; show each separately on the
+  payment voucher.
+- Reports: TDS/VDS payable by period and category, challan register,
+  certificates issued/received, vendor-wise deduction statement.
+- Accounts for corporate tax provision, minimum tax and deferred tax.
+
+## L5. Mushak forms — OPTIONAL (as printable documents and exports)
+Available only when the Mushak forms switch is ON.
+- 6.1 Purchase register, 6.2 Sales register, 6.2.1 Combined purchase-sales
+  register
+- 6.3 Tax invoice (the invoice print template for VAT-registered companies)
+- 6.6 VDS certificate
+- 6.7 Credit note, 6.8 Debit note
+- 6.10 Statement of purchases/sales above the reporting threshold
+- 9.1 Monthly VAT return: produce a working-paper report whose lines map
+  to the return, with drill-down to transactions, for entry in the NBR
+  online system
+- 4.3 Input-output coefficient declaration: later phase, for manufacturers
+
+## L6. Other Bangladesh requirements
+- Workers' Profit Participation Fund (Bangladesh Labour Act 2006): expense
+  and liability accounts, with a calculation helper for companies that
+  qualify.
+- Provident fund, gratuity and salary tax deduction payable accounts.
+- Import costing: Letter of Credit (LC) margin, LC charges, customs duty,
+  AT/AIT, clearing and forwarding, with landed-cost allocation to
+  inventory (later phase).
+- Statutory books and audit: support export of ledgers, trial balance and
+  schedules for external auditors (Companies Act 1994).
+- Default Chart of Accounts template for a Bangladeshi trading/
+  manufacturing/service company. VAT, VDS and withholding accounts are
+  added to it only when their switch is turned ON.
+
+---
+
+## How to work on this project
+- Build one phase at a time. Do not start the next phase until I approve.
+- Before writing any code, give me the database schema, folder structure
+  and a phased plan, and wait for approval.
+- Before changing existing code, read the relevant files first. Do not rewrite
+  working code unless asked.
+- If an accounting or tax treatment is ambiguous, ASK me instead of guessing.
+- At the end of each task: summarize what changed, how to run it, and what I
+  should check manually.
+
+## Progress log
+<!-- Update this section after each phase so new sessions know where we are. -->
+- Phase 1 (Foundation): BUILT on 15/11/2026, awaiting my approval. 64 Vitest
+  tests and 8 Playwright flows pass. Decisions taken: single `documents`
+  table (from Phase 2), firm (organization) owns companies with a role per
+  company, fixed asset register moved to Phase 8, local Homebrew Postgres,
+  npm (not pnpm), custom session auth (not Auth.js), Next.js Cache Components
+  off. Draft Bangladesh Chart of Accounts (`src/localisation/`) still needs
+  my review.
+- Phase 2 (Ledger engine): BUILT on 15/11/2026, awaiting my approval. 116
+  Vitest tests and 15 Playwright flows pass. Built: `postTransaction()`,
+  `reverseEntry()`, database triggers (balance at commit in both currencies,
+  immutability, AR/AP party, closing lock), manual journals with edit/void,
+  closing date with Admin override, Trial Balance, General Ledger,
+  `verifyAccountingEquation()` and the Data Integrity screen.
+  Decisions I still need to confirm: (1) edits and voids reverse on the
+  ORIGINAL entry date, as QBO does; (2) the closing date is inclusive;
+  (3) all income/expense accounts, including OCI, roll into Retained
+  Earnings at year end until Phase 7 decides OCI reserves.
+  Deferred: Cash/Accrual toggle on Trial Balance and General Ledger (Phase 7);
+  class/location columns (Phase 3); customer/vendor tables are name-only
+  with no screens until Phases 3–4, so manual journals cannot yet post to AR/AP.
+- Phase 2 approved 15/11/2026, including: reversals dated on the original
+  date, inclusive closing date, OCI roll-forward revisited in Phase 7.
+- Phase 3 (Sales): BUILT on 15/11/2026, approved. 149 Vitest tests
+  and 23 Playwright flows pass. Built: customers, products & services
+  (service / non-inventory), payment terms, invoices, receive payment,
+  apply credits, sales receipts, credit notes, refunds of customer credit,
+  estimates (convert to invoice), AR ageing, customer balances, customer
+  statement, and AR sub-ledger = control check inside the integrity check.
+  QBO behaviour followed: payment credits AR in full and unapplied amounts
+  stay as customer credit; voiding an invoice releases its payments as
+  credits; credit notes debit the item's income account.
+  Questions waiting for me (section H10, not built): invoice discounts,
+  bad-debt write-offs / expected credit loss on invoices.
+  Moved: Bank Deposit (clearing Undeposited Funds) to Phase 5; class /
+  location tracking to Phase 7 (report filters); credits are aged by their
+  date in AR ageing (to check against QBO).
+- Phase 4 (Purchases): BUILT on 16/11/2026, awaiting my approval. 174 Vitest
+  tests and 29 Playwright flows pass. Built: vendors (BIN/TIN optional),
+  bills, bill payments (pay several bills, prepayment stays as a vendor
+  credit), apply vendor credits, expenses (bank, cash or credit card),
+  cheques (bank only), vendor credits, edit/void by reversal, AP ageing,
+  vendor balances, and the AP sub-ledger = control check inside the
+  integrity check. Mirrors Phase 3: the payment debits AP in full and the
+  applications table records which bills it settles. Bill lines are
+  category (account) lines only; the vendor's own bill number is stored as
+  the reference, while our document number is automatic.
+  Not built yet: manual journal lines to AP still cannot name a vendor
+  (journal form hides AR/AP; move to Phase 7 with class/location work),
+  refund of a vendor credit in cash, item lines on bills (Phase 8 with
+  inventory). Cash-basis treatment of bills is Phase 7 (section H).
