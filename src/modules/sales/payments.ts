@@ -11,6 +11,10 @@ import { nextDocNo } from "@/ledger/sequences";
 import { firstIssue } from "@/modules/auth/service";
 import { writeAudit } from "@/modules/audit/service";
 import {
+  deductionAccounts, deductionInputSchema, deductionTotals, planSalesDeductions, recordDeductions, supersedeDeductions,
+  type DeductionAccounts, type DeductionTotals, type PlannedDeduction,
+} from "@/modules/tax/withholding/deductions";
+import {
   assertMoneyAccount,
   closingOverrideSchema,
   DOC_LABEL,
@@ -50,6 +54,8 @@ const paymentSchema = z.object({
     .array(z.object({ invoiceId: z.uuid(), amount: z.string().trim() }))
     .max(1000)
     .default([]),
+  /** Optional VDS / AIT the customer deducted (only while those features are on). `amount` stays the gross settled. */
+  deductions: z.array(deductionInputSchema).max(2000).default([]),
   closingOverride: closingOverrideSchema,
 });
 export type PaymentInput = z.input<typeof paymentSchema>;
@@ -143,19 +149,32 @@ async function postPayment(
   doc: { id: string; docNo: string; date: string; customerId: string; customerName: string; depositAccountId: string; amount: Decimal },
   version: number,
   closingOverride: ClosingOverrideInput | null | undefined,
+  withheld: { totals: DeductionTotals; accounts: DeductionAccounts },
 ) {
   const ar = await systemAccountId(tx, actor.companyId, "ACCOUNTS_RECEIVABLE");
+  const cash = doc.amount.minus(withheld.totals.total);
   return postTransaction(tx, {
     actor,
     source: { type: "PAYMENT", id: doc.id, version },
     date: doc.date,
     memo: `Payment ${doc.docNo} – ${doc.customerName}`,
     lines: [
-      { accountId: doc.depositAccountId, debit: doc.amount },
+      // AR is credited in full; VDS and AIT the customer kept are assets until adjusted (L3, L4).
+      ...(cash.greaterThan(0) ? [{ accountId: doc.depositAccountId, debit: cash }] : []),
+      ...(withheld.totals.vds.greaterThan(0) ? [{ accountId: withheld.accounts.vds!, debit: withheld.totals.vds, description: "VDS deducted by customer" }] : []),
+      ...(withheld.totals.tds.greaterThan(0) ? [{ accountId: withheld.accounts.tds!, debit: withheld.totals.tds, description: "AIT deducted by customer" }] : []),
       { accountId: ar, credit: doc.amount, customerId: doc.customerId },
     ],
     closingOverride,
   });
+}
+
+async function planInvoiceDeductions(
+  tx: Tx, actor: Actor, date: string, currency: string, invoices: { id: string; docNo: string }[],
+  wanted: Map<string, Decimal>, inputs: z.output<typeof paymentSchema>["deductions"],
+) {
+  const planned: PlannedDeduction[] = await planSalesDeductions(tx, actor, { date, currency, invoices, wanted, inputs });
+  return { planned, totals: deductionTotals(planned), accounts: await deductionAccounts(tx, actor.companyId, "SALES", planned) };
 }
 
 async function createApplications(
@@ -198,21 +217,23 @@ export async function receivePayment(actor: Actor, input: PaymentInput) {
       await assertMoneyAccount(tx, actor.companyId, data.depositAccountId, true);
       const invoices = await validatePaymentApplications(tx, actor.companyId, customer.id, wanted, new Map());
       const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
+      const withheld = await planInvoiceDeductions(tx, actor, date, company.homeCurrency, invoices, wanted, data.deductions);
       const docNo = data.docNo || (await nextDocNo(tx, actor.companyId, "PAYMENT"));
       const doc = await tx.document.create({
         data: {
           companyId: actor.companyId, type: "PAYMENT", docNo, docDate: parseISODate(date), status: "POSTED",
           currency: company.homeCurrency, customerId: customer.id, depositAccountId: data.depositAccountId,
           paymentMethod: data.paymentMethod, referenceNo: data.referenceNo, memo: data.memo,
-          total: amount, balance: amount, createdBy: actor.userId,
+          total: amount, balance: amount, withholdingTotal: withheld.totals.total, createdBy: actor.userId,
         },
       });
       const entry = await postPayment(
         tx, actor,
         { id: doc.id, docNo, date, customerId: customer.id, customerName: customer.name, depositAccountId: data.depositAccountId, amount },
-        1, data.closingOverride,
+        1, data.closingOverride, withheld,
       );
       await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
+      await recordDeductions(tx, actor, { paymentId: doc.id, version: 1, side: "SALES", date, partyId: customer.id, planned: withheld.planned });
       await createApplications(tx, actor, doc.id, date, invoices, wanted);
       await recomputeBalances(tx, actor.companyId, [doc.id, ...wanted.keys()]);
       const unapplied = amount.minus(sum([...wanted.values()]));
@@ -257,6 +278,9 @@ export async function updatePayment(actor: Actor, id: string, input: PaymentInpu
       const own = new Map(invoiceApps.map((a) => [a.targetDocumentId, a.amount]));
       if (data.customerId !== doc.customerId) own.clear();
       const invoices = await validatePaymentApplications(tx, actor.companyId, customer.id, wanted, own);
+      const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
+      const withheld = await planInvoiceDeductions(tx, actor, date, company.homeCurrency, invoices, wanted, data.deductions);
+      await supersedeDeductions(tx, actor, id, "edit");
 
       const before = {
         date: toISODate(doc.docDate), amount: money(doc.total),
@@ -275,15 +299,17 @@ export async function updatePayment(actor: Actor, id: string, input: PaymentInpu
           docNo, docDate: parseISODate(date), customerId: customer.id, depositAccountId: data.depositAccountId,
           paymentMethod: data.paymentMethod, referenceNo: data.referenceNo, memo: data.memo, total: amount,
           balance: amount.minus(refunded), // invoice applications were removed above; re-added below
+          withholdingTotal: withheld.totals.total,
           version,
         },
       });
       const entry = await postPayment(
         tx, actor,
         { id, docNo, date, customerId: customer.id, customerName: customer.name, depositAccountId: data.depositAccountId, amount },
-        version, data.closingOverride,
+        version, data.closingOverride, withheld,
       );
       await tx.document.update({ where: { id }, data: { currentJournalEntryId: entry.id } });
+      await recordDeductions(tx, actor, { paymentId: id, version, side: "SALES", date, partyId: customer.id, planned: withheld.planned });
       await createApplications(tx, actor, id, date, invoices, wanted);
       if (refundApps.length) {
         await tx.$executeRaw`UPDATE applications SET applied_date = GREATEST(applied_date, ${date}::date) WHERE source_document_id = ${id}::uuid`;
@@ -309,6 +335,7 @@ export async function voidPayment(actor: Actor, id: string, closingOverride?: Cl
     if (doc.status === "VOID") throw validation("This payment has already been voided.");
     const apps = await tx.application.findMany({ where: { companyId: actor.companyId, sourceDocumentId: id }, include: { target: true } });
     if (apps.some((a) => a.target.type === "REFUND")) throw validation("Part of this payment has been refunded. Void the refund first.");
+    await supersedeDeductions(tx, actor, id, "void");
     await tx.application.deleteMany({ where: { id: { in: apps.map((a) => a.id) } } });
     const reversal = await reverseEntry(tx, { actor, entryId: doc.currentJournalEntryId!, closingOverride, memo: `Reversal: payment ${doc.docNo} voided` });
     await tx.document.update({ where: { id }, data: { status: "VOID", balance: 0, voidedAt: new Date(), voidedBy: actor.userId } });

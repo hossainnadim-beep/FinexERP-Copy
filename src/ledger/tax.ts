@@ -65,9 +65,59 @@ export async function verifyTaxPostings(tx: Tx, companyId: string, asOf: ISODate
     HAVING d.tax_total <> COALESCE(SUM(t.amount) FILTER (WHERE t.component::text = 'VAT'), 0)
      ORDER BY d.doc_no
      LIMIT 200`);
+  // Payments with deductions (L3, L4): VDS Payable, TDS Payable, VDS Receivable and Advance Income Tax must
+  // agree with the CURRENT deductions of each posted payment; the stored total and the certificates must too.
+  const WH_ROLES = ["VDS_PAYABLE", "TDS_PAYABLE", "VDS_RECEIVABLE", "ADVANCE_INCOME_TAX"];
+  const whMismatches = await tx.$queryRaw<{ id: string; type: string; doc_no: string; role: string; expected: string; actual: string }[]>(Prisma.sql`
+    WITH exp AS (
+      SELECT w.payment_document_id AS document_id, w.account_id,
+             SUM(CASE WHEN w.direction = 'DEDUCTED_BY_US' THEN w.amount ELSE -w.amount END) AS e
+        FROM withholdings w
+       WHERE w.company_id = ${companyId}::uuid AND w.is_current
+       GROUP BY w.payment_document_id, w.account_id
+    ), act AS (
+      SELECT d.id AS document_id, l.account_id, SUM(l.home_credit - l.home_debit) AS a
+        FROM documents d
+        JOIN journal_lines l ON l.journal_entry_id = d.current_journal_entry_id AND l.company_id = d.company_id
+        JOIN accounts a ON a.id = l.account_id AND a.company_id = l.company_id AND a.system_role = ANY(${WH_ROLES}::text[])
+       WHERE d.company_id = ${companyId}::uuid AND d.status::text = 'POSTED' AND d.type::text IN ('BILL_PAYMENT', 'PAYMENT')
+       GROUP BY d.id, l.account_id
+    )
+    SELECT d.id, d.type::text AS type, d.doc_no, a.name AS role,
+           COALESCE(exp.e, 0)::text AS expected, COALESCE(act.a, 0)::text AS actual
+      FROM exp
+      FULL JOIN act ON act.document_id = exp.document_id AND act.account_id = exp.account_id
+      JOIN documents d ON d.id = COALESCE(exp.document_id, act.document_id) AND d.company_id = ${companyId}::uuid
+      JOIN accounts a ON a.id = COALESCE(exp.account_id, act.account_id)
+     WHERE d.status::text = 'POSTED' AND d.doc_date <= ${asOf}::date AND COALESCE(exp.e, 0) <> COALESCE(act.a, 0)
+     ORDER BY d.doc_no
+     LIMIT 200`);
+  const whTotals = await tx.$queryRaw<{ id: string; type: string; doc_no: string; problem: string }[]>(Prisma.sql`
+    SELECT d.id, d.type::text AS type, d.doc_no,
+           CASE
+             WHEN d.status::text <> 'POSTED' AND COALESCE(SUM(w.amount), 0) <> 0 THEN 'is not posted but still has current deductions'
+             WHEN d.withholding_total <> COALESCE(SUM(w.amount) FILTER (WHERE w.is_current), 0) AND d.status::text = 'POSTED'
+               THEN 'stored deductions ' || d.withholding_total::text || ' differ from its recorded deductions ' || COALESCE(SUM(w.amount) FILTER (WHERE w.is_current), 0)::text
+             ELSE 'has a deduction without a valid certificate record'
+           END AS problem
+      FROM documents d
+      LEFT JOIN withholdings w ON w.payment_document_id = d.id AND w.company_id = d.company_id AND w.is_current
+     WHERE d.company_id = ${companyId}::uuid AND d.type::text IN ('BILL_PAYMENT', 'PAYMENT') AND d.doc_date <= ${asOf}::date
+     GROUP BY d.id
+    HAVING (d.status::text <> 'POSTED' AND COALESCE(SUM(w.amount), 0) <> 0)
+        OR (d.status::text = 'POSTED' AND d.withholding_total <> COALESCE(SUM(w.amount) FILTER (WHERE w.is_current), 0))
+        OR EXISTS (SELECT 1 FROM withholdings w2 LEFT JOIN tax_certificates c ON c.withholding_id = w2.id
+                    WHERE w2.payment_document_id = d.id AND w2.is_current AND (c.id IS NULL OR c.status::text = 'VOID'))
+     ORDER BY d.doc_no
+     LIMIT 200`);
   const label = (r: string) => (r === "VAT_OUTPUT_PAYABLE" ? "Output VAT Payable" : r === "SD_PAYABLE" ? "Supplementary Duty Payable" : "Input VAT Receivable");
   return {
     issues: [
+      ...whMismatches.map((m) => ({
+        documentId: m.id, documentType: m.type, docNo: m.doc_no,
+        problem: `${m.role}: the ledger entry moved ${m.actual} but its recorded deductions say ${m.expected}`,
+      })),
+      ...whTotals.map((t) => ({ documentId: t.id, documentType: t.type, docNo: t.doc_no, problem: t.problem })),
       ...mismatches.map((m) => ({
         documentId: m.id, documentType: m.type, docNo: m.doc_no,
         problem: `${label(m.role)}: the ledger entry moved ${m.actual} but its tax lines say ${m.expected}`,

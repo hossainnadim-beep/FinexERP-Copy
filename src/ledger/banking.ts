@@ -24,7 +24,7 @@ export async function reconcileUndepositedFunds(tx: Tx, companyId: string, asOf:
     SELECT COALESCE(SUM(home_debit - home_credit), 0)::text AS v
       FROM journal_lines WHERE company_id = ${companyId}::uuid AND account_id = ${uf.id}::uuid AND entry_date <= ${asOf}::date`;
   const held = await tx.$queryRaw<{ v: string }[]>`
-    SELECT COALESCE(SUM(d.total), 0)::text AS v
+    SELECT COALESCE(SUM(d.total - d.withholding_total), 0)::text AS v
       FROM documents d
      WHERE d.company_id = ${companyId}::uuid AND d.type::text IN ('PAYMENT', 'SALES_RECEIPT') AND d.status::text = 'POSTED'
        AND d.deposit_account_id = ${uf.id}::uuid AND d.doc_date <= ${asOf}::date

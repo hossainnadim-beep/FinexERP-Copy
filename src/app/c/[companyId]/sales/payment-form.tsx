@@ -8,6 +8,7 @@ import { ActionForm, Field, FormMessage, NativeSelect, SubmitButton } from "@/co
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatAmount, formatISODate, fromMinorUnits, toMinorUnits, type NumberFormat } from "@/lib/format";
+import type { WithholdingFormData } from "@/modules/tax/withholding/form-data";
 import { paymentAction } from "./actions";
 
 export interface OpenInvoice {
@@ -34,12 +35,15 @@ export function PaymentForm({
   currency,
   canEdit,
   isVoid,
+  withholding,
 }: {
   companyId: string;
   documentId: string | null;
   initial: {
     customerId: string; date: string; docNo: string; amount: string; depositAccountId: string;
     paymentMethod: string; referenceNo: string; memo: string; applied: Record<string, string>;
+    /** VDS / AIT the customer deducted, per invoice. */
+    deductions: Record<string, { vds: string; tds: string }>;
   };
   customers: { id: string; name: string }[];
   invoices: OpenInvoice[];
@@ -51,6 +55,7 @@ export function PaymentForm({
   currency: string;
   canEdit: boolean;
   isVoid: boolean;
+  withholding: WithholdingFormData;
 }) {
   const router = useRouter();
   const [state, action] = useActionState(paymentAction.bind(null, companyId, documentId), {});
@@ -60,6 +65,7 @@ export function PaymentForm({
   // Until the user types an amount, it follows the total applied (as in QBO).
   const [amountTouched, setAmountTouched] = useState(!!documentId);
   const [applied, setApplied] = useState<Record<string, string>>(initial.applied);
+  const [ded, setDed] = useState<Record<string, { vds: string; tds: string }>>(initial.deductions);
 
   const minor = (v: string) => toMinorUnits(v) ?? BigInt(0);
   const show = (v: bigint) => formatAmount(fromMinorUnits(v), numberFormat);
@@ -74,6 +80,13 @@ export function PaymentForm({
   };
   const received = minor(amount);
   const unapplied = received - appliedTotal;
+  const dedAmount = (id: string, k: "vds" | "tds") => (applied[id] && minor(applied[id]) > BigInt(0) ? minor(ded[id]?.[k] ?? "") : BigInt(0));
+  const vdsTotal = withholding.vds ? invoices.reduce((a, i) => a + dedAmount(i.id, "vds"), BigInt(0)) : BigInt(0);
+  const aitTotal = withholding.tds ? invoices.reduce((a, i) => a + dedAmount(i.id, "tds"), BigInt(0)) : BigInt(0);
+  const deductionsPayload = !withholding.show ? [] : invoices.flatMap((i) => [
+    ...(withholding.vds && dedAmount(i.id, "vds") > BigInt(0) ? [{ documentId: i.id, kind: "VDS", amount: ded[i.id].vds }] : []),
+    ...(withholding.tds && dedAmount(i.id, "tds") > BigInt(0) ? [{ documentId: i.id, kind: "TDS", amount: ded[i.id].tds }] : []),
+  ]);
   const payload = Object.entries(applied)
     .filter(([, v]) => v.trim() && minor(v) > BigInt(0))
     .map(([invoiceId, v]) => ({ invoiceId, amount: v }));
@@ -83,6 +96,7 @@ export function PaymentForm({
     <ActionForm action={action} className="grid gap-4">
       <FormMessage state={state} />
       <input type="hidden" name="applications" value={JSON.stringify(payload)} />
+      <input type="hidden" name="deductions" value={JSON.stringify(deductionsPayload)} />
       <fieldset disabled={readOnly} className="grid gap-4">
         <div className="grid max-w-5xl gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Customer" htmlFor="customerId" className="lg:col-span-2" hint={documentId ? "To pay another customer, void this payment and enter a new one." : undefined}>
@@ -106,7 +120,7 @@ export function PaymentForm({
           <Field label="No." htmlFor="docNo">
             <Input id="docNo" name="docNo" defaultValue={initial.docNo} placeholder="Auto" maxLength={30} />
           </Field>
-          <Field label={`Amount received (${currency})`} htmlFor="amount">
+          <Field label={withholding.show ? `Amount settled, before deductions (${currency})` : `Amount received (${currency})`} htmlFor="amount">
             <Input id="amount" name="amount" inputMode="decimal" className="text-right tabular-nums" value={amount}
               onChange={(e) => { setAmount(e.target.value); setAmountTouched(true); }} required />
           </Field>
@@ -141,11 +155,13 @@ export function PaymentForm({
                   <th className="px-3 py-2 text-right">Original amount</th>
                   <th className="px-3 py-2 text-right">Open balance</th>
                   <th className="w-40 px-3 py-2 text-right">Payment</th>
+                  {withholding.vds ? <th className="w-32 px-3 py-2 text-right">VDS deducted</th> : null}
+                  {withholding.tds ? <th className="w-32 px-3 py-2 text-right">AIT deducted</th> : null}
                 </tr>
               </thead>
               <tbody>
                 {invoices.length === 0 ? (
-                  <tr><td colSpan={6} className="px-3 py-4 text-center text-muted-foreground">No open invoices. The payment will be held as a credit for this customer.</td></tr>
+                  <tr><td colSpan={8} className="px-3 py-4 text-center text-muted-foreground">No open invoices. The payment will be held as a credit for this customer.</td></tr>
                 ) : (
                   invoices.map((inv) => (
                     <tr key={inv.id} className="border-b last:border-0" data-testid={`apply-${inv.docNo}`}>
@@ -165,6 +181,18 @@ export function PaymentForm({
                         <Input aria-label={`Payment for invoice ${inv.docNo}`} inputMode="decimal" className="text-right tabular-nums"
                           value={applied[inv.id] ?? ""} onChange={(e) => setApply(inv.id, e.target.value)} />
                       </td>
+                      {withholding.vds ? (
+                        <td className="px-3 py-1.5">
+                          <Input aria-label={`VDS deducted on invoice ${inv.docNo}`} inputMode="decimal" className="text-right tabular-nums"
+                            value={ded[inv.id]?.vds ?? ""} onChange={(e) => setDed((d) => ({ ...d, [inv.id]: { vds: e.target.value, tds: d[inv.id]?.tds ?? "" } }))} />
+                        </td>
+                      ) : null}
+                      {withholding.tds ? (
+                        <td className="px-3 py-1.5">
+                          <Input aria-label={`AIT deducted on invoice ${inv.docNo}`} inputMode="decimal" className="text-right tabular-nums"
+                            value={ded[inv.id]?.tds ?? ""} onChange={(e) => setDed((d) => ({ ...d, [inv.id]: { vds: d[inv.id]?.vds ?? "", tds: e.target.value } }))} />
+                        </td>
+                      ) : null}
                     </tr>
                   ))
                 )}
@@ -172,6 +200,13 @@ export function PaymentForm({
             </table>
             <div className="flex flex-wrap justify-end gap-6 border-t bg-muted/40 px-3 py-2 text-sm">
               <span>Amount to apply: <b className="tabular-nums" data-testid="amount-to-apply">{show(appliedTotal)}</b></span>
+              {withholding.show ? (
+                <>
+                  {withholding.vds ? <span>VDS deducted: <b className="tabular-nums" data-testid="less-vds">{show(vdsTotal)}</b></span> : null}
+                  {withholding.tds ? <span>AIT deducted: <b className="tabular-nums" data-testid="less-tds">{show(aitTotal)}</b></span> : null}
+                  <span>Cash received: <b className="tabular-nums" data-testid="cash-received">{show(received - vdsTotal - aitTotal)}</b></span>
+                </>
+              ) : null}
               <span data-testid="amount-to-credit">
                 {unapplied < BigInt(0) ? (
                   <span className="text-destructive">Applied is more than received by {show(-unapplied)}</span>

@@ -95,6 +95,8 @@ export async function billPaymentAction(companyId: string, documentId: string | 
       referenceNo: text(form, "referenceNo"),
       memo: text(form, "memo"),
       applications: json<{ billId: string; amount: string }>(form, "applications"),
+      // Empty unless VDS / TDS are switched on; the service re-checks everything.
+      deductions: form.has("deductions") ? json<{ documentId: string; kind: "VDS" | "TDS"; categoryId?: string | null; amount?: string }>(form, "deductions") : [],
       closingOverride: closingOverride(form),
     };
     if (documentId) await updateBillPayment(actor, documentId, input);
@@ -135,6 +137,10 @@ export async function vendorAction(companyId: string, vendorId: string | null, _
       bin: text(form, "bin"),
       tin: text(form, "tin"),
       isVatRegistered: vat === "" ? null : vat === "yes",
+      // Only sent when the withholding fields are on the form; otherwise left as they are.
+      ...(form.has("tdsCategoryId") ? { tdsCategoryId: orNull(text(form, "tdsCategoryId")) } : {}),
+      ...(form.has("vdsCategoryId") ? { vdsCategoryId: orNull(text(form, "vdsCategoryId")) } : {}),
+      ...(form.has("hasReturnProof") ? { hasReturnProof: text(form, "hasReturnProof") !== "no" } : {}),
     };
     if (vendorId) {
       await updateVendor(actor, vendorId, input);

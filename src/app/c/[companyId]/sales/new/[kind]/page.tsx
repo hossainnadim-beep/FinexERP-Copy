@@ -52,7 +52,9 @@ export default async function NewSalesDocPage({
             amount: open.invoices.find((i) => i.id === sp.invoice)?.balance ?? "",
             // Coming from an invoice: pay it in full.
             applied: Object.fromEntries(open.invoices.filter((i) => i.id === sp.invoice).map((i) => [i.id, i.balance])),
+            deductions: {},
           }}
+          withholding={data.withholding}
           customers={data.customers}
           invoices={open.invoices.map((i) => ({ id: i.id, docNo: i.docNo, date: i.date, dueDate: i.dueDate, total: i.total, open: i.balance }))}
           depositAccounts={data.depositAccounts}

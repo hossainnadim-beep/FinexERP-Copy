@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { LedgerEntries } from "@/components/ledger-entries";
+import { WithholdingVoucher } from "@/components/withholding-voucher";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
@@ -39,6 +40,7 @@ export default async function PurchaseDocPage({
     vendorId: d.vendorId,
     accountIds: [...d.lines.map((l) => l.accountId), ...(d.paymentAccountId ? [d.paymentAccountId] : [])],
     taxCodeIds: d.lines.map((l) => l.taxCodeId),
+    deductionCategoryIds: d.withheld.rows.length ? d.withheld.rows.map((r) => r.categoryId).filter(Boolean) : undefined,
   });
   const { company } = data;
   const canEdit = can(actor.role, "purchases.manage");
@@ -71,7 +73,16 @@ export default async function PurchaseDocPage({
           vendorId: d.vendorId!, date: d.date, docNo: d.docNo, amount: d.total, paymentAccountId: d.paymentAccountId ?? "",
           paymentMethod: d.paymentMethod ?? "", referenceNo: d.referenceNo ?? "", memo: d.memo ?? "",
           applied: Object.fromEntries([...own.entries()].map(([id, a]) => [id, a.amount])),
+          deductions: {
+            vdsCategoryId: d.withheld.rows.find((r) => r.kind === "VDS")?.categoryId ?? "",
+            tdsCategoryId: d.withheld.rows.find((r) => r.kind === "TDS")?.categoryId ?? "",
+            rows: Object.fromEntries([...own.keys()].map((id) => [id, {
+              vds: d.withheld.rows.find((r) => r.kind === "VDS" && r.targetId === id)?.amount ?? "",
+              tds: d.withheld.rows.find((r) => r.kind === "TDS" && r.targetId === id)?.amount ?? "",
+            }])),
+          },
         }}
+        withholding={data.withholding}
         vendors={data.vendors}
         bills={bills}
         payFromAccounts={data.payFromAccounts}
@@ -159,6 +170,9 @@ export default async function PurchaseDocPage({
 
       <h2 className="mt-8 mb-2 text-base font-medium">Ledger entries</h2>
       <p className="mb-3 max-w-3xl text-sm text-muted-foreground">Every entry posted for this document. Entries are permanent; an edit or void adds a reversing entry.</p>
+      {d.type === "BILL_PAYMENT" ? (
+        <WithholdingVoucher companyId={companyId} side="PURCHASES" gross={d.total} cash={d.withheld.cash} rows={d.withheld.rows} numberFormat={company.numberFormat} currency={company.homeCurrency} />
+      ) : null}
       <LedgerEntries entries={d.entries} numberFormat={company.numberFormat} dateFormat={company.dateFormat} />
     </>
   );

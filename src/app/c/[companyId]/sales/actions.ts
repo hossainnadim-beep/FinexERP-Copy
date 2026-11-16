@@ -101,6 +101,8 @@ export async function paymentAction(companyId: string, documentId: string | null
       referenceNo: text(form, "referenceNo"),
       memo: text(form, "memo"),
       applications: json<{ invoiceId: string; amount: string }>(form, "applications"),
+      // Empty unless VDS / AIT are switched on; the service re-checks everything.
+      deductions: form.has("deductions") ? json<{ documentId: string; kind: "VDS" | "TDS"; categoryId?: string | null; amount?: string }>(form, "deductions") : [],
       closingOverride: closingOverride(form),
     };
     if (documentId) await updatePayment(actor, documentId, input);

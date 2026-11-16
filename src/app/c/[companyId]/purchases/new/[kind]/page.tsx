@@ -49,7 +49,9 @@ export default async function NewPurchaseDocPage({
           amount: open.bills.find((b) => b.id === sp.bill)?.balance ?? "",
           // Coming from a bill: pay it in full.
           applied: Object.fromEntries(open.bills.filter((b) => b.id === sp.bill).map((b) => [b.id, b.balance])),
+          deductions: { vdsCategoryId: data.vendors.find((v) => v.id === vendorId)?.vdsCategoryId ?? "", tdsCategoryId: data.vendors.find((v) => v.id === vendorId)?.tdsCategoryId ?? "", rows: {} },
         }}
+        withholding={data.withholding}
         vendors={data.vendors}
         bills={open.bills.map((b) => ({ id: b.id, docNo: b.docNo, referenceNo: b.referenceNo, date: b.date, dueDate: b.dueDate, total: b.total, open: b.balance }))}
         payFromAccounts={data.payFromAccounts}

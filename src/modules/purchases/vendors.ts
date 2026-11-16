@@ -21,6 +21,10 @@ const vendorSchema = z.object({
   bin: optionalText(50),
   tin: optionalText(50),
   isVatRegistered: z.boolean().nullish().transform((v) => v ?? null),
+  // Withholding set-up (L1, L3, L4): optional; undefined = leave as it is, null = clear.
+  tdsCategoryId: z.uuid().nullish(),
+  vdsCategoryId: z.uuid().nullish(),
+  hasReturnProof: z.boolean().optional(),
 });
 export type VendorInput = z.input<typeof vendorSchema>;
 
@@ -53,6 +57,12 @@ async function assertTerms(tx: Tx, companyId: string, termsId: string | null) {
   }
 }
 
+async function assertCategories(tx: Tx, companyId: string, d: { tdsCategoryId?: string | null; vdsCategoryId?: string | null }) {
+  for (const [id, kind] of [[d.tdsCategoryId, "TDS"], [d.vdsCategoryId, "VDS"]] as const) {
+    if (id && !(await tx.withholdingCategory.findFirst({ where: { id, companyId, kind } }))) throw validation(`${kind} category not found.`);
+  }
+}
+
 export async function createVendor(actor: Actor, input: VendorInput) {
   assertCan(actor, "purchases.manage");
   const parsed = vendorSchema.safeParse(input);
@@ -60,6 +70,7 @@ export async function createVendor(actor: Actor, input: VendorInput) {
   try {
     return await withCompany(actor.companyId, async (tx) => {
       await assertTerms(tx, actor.companyId, parsed.data.termsId);
+      await assertCategories(tx, actor.companyId, parsed.data);
       const vendor = await tx.vendor.create({ data: { companyId: actor.companyId, ...parsed.data } });
       await writeAudit(tx, {
         companyId: actor.companyId, userId: actor.userId, action: "vendor.create", entityType: "vendor",
@@ -82,6 +93,7 @@ export async function updateVendor(actor: Actor, id: string, input: VendorInput)
       const before = await tx.vendor.findFirst({ where: { id, companyId: actor.companyId } });
       if (!before) throw notFound("Vendor not found.");
       await assertTerms(tx, actor.companyId, parsed.data.termsId);
+      await assertCategories(tx, actor.companyId, parsed.data);
       const after = await tx.vendor.update({ where: { id }, data: parsed.data });
       const d = diff(before, after);
       delete d.oldValue.updatedAt;

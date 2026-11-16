@@ -41,6 +41,7 @@ export async function getPurchaseDocument(actor: Actor, id: string) {
         lines: { orderBy: { lineNo: "asc" }, include: { account: { select: { code: true, name: true } } } },
         applicationsFrom: { include: { target: true }, orderBy: { appliedDate: "asc" } },
         applicationsTo: { include: { source: true }, orderBy: { appliedDate: "asc" } },
+        withholdings: { where: { isCurrent: true }, include: { target: { select: { docNo: true } }, category: { select: { name: true } }, certificate: true }, orderBy: [{ kind: "asc" }] },
       },
     });
     if (!d) throw notFound("Document not found.");
@@ -54,6 +55,14 @@ export async function getPurchaseDocument(actor: Actor, id: string) {
       vendorId: d.vendorId, vendorName: d.vendor?.name ?? null, termsId: d.termsId,
       paymentAccountId: d.depositAccountId, paymentMethod: d.paymentMethod, referenceNo: d.referenceNo, memo: d.memo,
       total: money(d.total), balance: money(d.balance),
+      withheld: {
+        total: money(d.withholdingTotal), cash: money(d.total.minus(d.withholdingTotal)),
+        rows: d.withholdings.map((w) => ({
+          id: w.id, kind: w.kind, targetId: w.targetDocumentId, targetDocNo: w.target.docNo, categoryId: w.categoryId ?? "", category: w.category?.name ?? "",
+          base: money(w.baseAmount), rate: w.rateApplied.toFixed(), amount: money(w.amount),
+          certificateStatus: w.certificate?.status ?? null, certificateNo: w.certificate?.certificateNo ?? null,
+        })),
+      },
       tax: { priceMode: d.taxPriceMode, vat: money(d.taxTotal), sd: money(d.sdTotal), net: money(d.total.minus(d.taxTotal).minus(d.sdTotal)) },
       lines: d.lines.map((l) => ({
         taxCodeId: l.taxCodeId ?? "", rebatable: l.taxRebatable ?? true,

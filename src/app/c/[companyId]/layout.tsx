@@ -19,7 +19,9 @@ export default async function CompanyLayout({
   const company = await getCompany(actor);
   const base = `/c/${companyId}`;
   // Tax is optional: the menu appears only once VAT has been switched on for this company.
-  const hasTax = (await listFeatures(actor)).some((f) => f.code === "VAT" && f.enabledFrom);
+  const features = await listFeatures(actor);
+  const hasTax = features.some((f) => f.code === "VAT" && f.enabledFrom);
+  const hasWithholding = features.some((f) => (f.code === "VDS" || f.code === "WITHHOLDING") && f.enabledFrom);
 
   return (
     <div className="flex min-h-screen">
@@ -50,10 +52,12 @@ export default async function CompanyLayout({
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Accounting</div>
           <NavLink href={`${base}/journals`}>Journal entries</NavLink>
           <NavLink href={`${base}/accounts`}>Chart of Accounts</NavLink>
-          {hasTax ? (
+          {hasTax || hasWithholding ? (
             <>
               <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Tax</div>
-              <NavLink href={`${base}/tax`}>Tax codes &amp; rates</NavLink>
+              {hasTax ? <NavLink href={`${base}/tax`} exact>Tax codes &amp; rates</NavLink> : null}
+              {hasWithholding ? <NavLink href={`${base}/tax/withholding`}>Withholding categories</NavLink> : null}
+              {hasWithholding ? <NavLink href={`${base}/tax/certificates`}>Tax certificates</NavLink> : null}
             </>
           ) : null}
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Reports</div>

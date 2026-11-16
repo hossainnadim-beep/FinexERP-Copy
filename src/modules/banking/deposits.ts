@@ -88,7 +88,7 @@ export async function listUndepositedFunds(actor: Actor, ownDepositId?: string) 
     const docs = await undepositedWhere(tx, actor.companyId, ownDepositId);
     return docs.map((d) => ({
       id: d.id, type: d.type, typeLabel: DOC_LABEL[d.type], docNo: d.docNo, date: toISODate(d.docDate),
-      party: d.customer?.name ?? null, method: d.paymentMethod, referenceNo: d.referenceNo, amount: money(d.total),
+      party: d.customer?.name ?? null, method: d.paymentMethod, referenceNo: d.referenceNo, amount: money(d.total.minus(d.withholdingTotal)),
     }));
   });
 }
@@ -114,7 +114,8 @@ async function resolve(tx: Tx, actor: Actor, data: Parsed, ownDepositId?: string
     if (toISODate(doc.docDate) > date) {
       throw validation(`${DOC_LABEL[doc.type]} ${doc.docNo} is dated after the deposit date.`);
     }
-    return { doc, amount: doc.total };
+    // What reached Undeposited Funds: the payment less any VDS / AIT the customer deducted.
+    return { doc, amount: doc.total.minus(doc.withholdingTotal) };
   });
 
   const otherAccounts = data.otherLines.length

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { LedgerEntries } from "@/components/ledger-entries";
+import { WithholdingVoucher } from "@/components/withholding-voucher";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
@@ -37,7 +38,7 @@ export default async function SalesDocPage({
     if (e instanceof AppError && e.code === "NOT_FOUND") notFound();
     throw e;
   });
-  const data = await loadSalesFormData(actor, { customerId: d.customerId, itemIds: d.lines.map((l) => l.itemId), accountId: d.depositAccountId, taxCodeIds: d.lines.map((l) => l.taxCodeId) });
+  const data = await loadSalesFormData(actor, { customerId: d.customerId, itemIds: d.lines.map((l) => l.itemId), accountId: d.depositAccountId, taxCodeIds: d.lines.map((l) => l.taxCodeId), deductions: d.withheld.rows.length > 0 });
   const { company } = data;
   const canEdit = can(actor.role, "sales.manage");
   const isVoid = d.status === "VOID";
@@ -69,7 +70,12 @@ export default async function SalesDocPage({
           customerId: d.customerId!, date: d.date, docNo: d.docNo, amount: d.total, depositAccountId: d.depositAccountId ?? "",
           paymentMethod: d.paymentMethod ?? "", referenceNo: d.referenceNo ?? "", memo: d.memo ?? "",
           applied: Object.fromEntries([...own.entries()].map(([id, a]) => [id, a.amount])),
+          deductions: Object.fromEntries([...own.keys()].map((id) => [id, {
+            vds: d.withheld.rows.find((r) => r.kind === "VDS" && r.targetId === id)?.amount ?? "",
+            tds: d.withheld.rows.find((r) => r.kind === "TDS" && r.targetId === id)?.amount ?? "",
+          }])),
         }}
+        withholding={data.withholding}
         customers={data.customers}
         invoices={invoices}
         depositAccounts={data.depositAccounts}
@@ -188,6 +194,10 @@ export default async function SalesDocPage({
             </tbody>
           </table>
         </>
+      ) : null}
+
+      {d.type === "PAYMENT" ? (
+        <WithholdingVoucher companyId={companyId} side="SALES" gross={d.total} cash={d.withheld.cash} rows={d.withheld.rows} numberFormat={company.numberFormat} currency={company.homeCurrency} />
       ) : null}
 
       <h2 className="mt-8 mb-2 text-base font-medium">Ledger entries</h2>

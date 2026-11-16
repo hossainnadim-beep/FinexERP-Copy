@@ -5,18 +5,20 @@ import { useActionState } from "react";
 import { ActionForm, Field, FormMessage, NativeSelect, SubmitButton } from "@/components/form";
 import { buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import type { WithholdingFormData } from "@/modules/tax/withholding/form-data";
 import { vendorActiveAction, vendorAction } from "../purchases/actions";
 
 export interface VendorValues {
   name: string; email: string; phone: string; address: string; notes: string; termsId: string;
   bin: string; tin: string; isVatRegistered: "" | "yes" | "no";
+  tdsCategoryId: string; vdsCategoryId: string; hasReturnProof: "yes" | "no";
 }
 
 export function VendorForm({
-  companyId, vendorId, initial, terms, canEdit, isActive,
+  companyId, vendorId, initial, terms, canEdit, isActive, withholding,
 }: {
   companyId: string; vendorId: string | null; initial: VendorValues; terms: { id: string; name: string }[];
-  canEdit: boolean; isActive: boolean;
+  canEdit: boolean; isActive: boolean; withholding: WithholdingFormData;
 }) {
   const [state, action] = useActionState(vendorAction.bind(null, companyId, vendorId), {});
   const [activeState, activeAction] = useActionState(vendorActiveAction.bind(null, companyId, vendorId ?? "", !isActive), {});
@@ -50,6 +52,35 @@ export function VendorForm({
               <option value="no">No</option>
             </NativeSelect>
           </Field>
+          {withholding.show ? (
+            <>
+              <p className="text-sm font-medium sm:col-span-2">Withholding at source (optional)</p>
+              {withholding.tds ? (
+                <Field label="Default TDS category" htmlFor="tdsCategoryId">
+                  <NativeSelect id="tdsCategoryId" name="tdsCategoryId" defaultValue={initial.tdsCategoryId}>
+                    <option value="">None</option>
+                    {withholding.tdsCategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </NativeSelect>
+                </Field>
+              ) : null}
+              {withholding.vds ? (
+                <Field label="Default VDS category" htmlFor="vdsCategoryId">
+                  <NativeSelect id="vdsCategoryId" name="vdsCategoryId" defaultValue={initial.vdsCategoryId}>
+                    <option value="">None</option>
+                    {withholding.vdsCategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </NativeSelect>
+                </Field>
+              ) : null}
+              {withholding.tds ? (
+                <Field label="Proof of return submission" htmlFor="hasReturnProof" hint="Without it the higher TDS rate applies, where the category has one.">
+                  <NativeSelect id="hasReturnProof" name="hasReturnProof" defaultValue={initial.hasReturnProof}>
+                    <option value="yes">Has proof</option>
+                    <option value="no">No proof</option>
+                  </NativeSelect>
+                </Field>
+              ) : null}
+            </>
+          ) : null}
         </fieldset>
         <div className="flex gap-2">
           {canEdit ? <SubmitButton>{vendorId ? "Save vendor" : "Create vendor"}</SubmitButton> : null}

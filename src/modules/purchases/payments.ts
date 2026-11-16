@@ -11,6 +11,10 @@ import { nextDocNo } from "@/ledger/sequences";
 import { firstIssue } from "@/modules/auth/service";
 import { writeAudit } from "@/modules/audit/service";
 import {
+  deductionAccounts, deductionInputSchema, deductionTotals, planPurchaseDeductions, recordDeductions, supersedeDeductions,
+  type DeductionAccounts, type DeductionTotals, type PlannedDeduction,
+} from "@/modules/tax/withholding/deductions";
+import {
   amountMap,
   assertPayFromAccount,
   closingOverrideSchema,
@@ -48,6 +52,8 @@ const paymentSchema = z.object({
   referenceNo: optionalText(60),
   memo: optionalText(1000),
   applications: z.array(z.object({ billId: z.uuid(), amount: z.string().trim() })).max(1000).default([]),
+  /** Optional VDS / TDS withheld from the vendor (only while those features are on). `amount` stays the gross settled. */
+  deductions: z.array(deductionInputSchema).max(2000).default([]),
   closingOverride: closingOverrideSchema,
 });
 export type BillPaymentInput = z.input<typeof paymentSchema>;
@@ -95,20 +101,34 @@ async function postBillPayment(
   tx: Tx, actor: Actor,
   doc: { id: string; docNo: string; date: string; vendorId: string; vendorName: string; paymentAccountId: string; amount: Decimal },
   version: number, closingOverride: ClosingOverrideInput | null | undefined,
+  withheld: { totals: DeductionTotals; accounts: DeductionAccounts },
 ) {
   const ap = await systemAccountId(tx, actor.companyId, "ACCOUNTS_PAYABLE");
+  const cash = doc.amount.minus(withheld.totals.total);
   return postTransaction(tx, {
     actor,
     source: { type: "BILL_PAYMENT", id: doc.id, version },
     date: doc.date,
     memo: `Bill payment ${doc.docNo} – ${doc.vendorName}`,
     lines: [
+      // AP is debited in full; VDS and TDS are owed to the government (L3, L4).
       { accountId: ap, debit: doc.amount, vendorId: doc.vendorId },
-      { accountId: doc.paymentAccountId, credit: doc.amount },
+      ...(cash.greaterThan(0) ? [{ accountId: doc.paymentAccountId, credit: cash }] : []),
+      ...(withheld.totals.vds.greaterThan(0) ? [{ accountId: withheld.accounts.vds!, credit: withheld.totals.vds, description: "VDS withheld" }] : []),
+      ...(withheld.totals.tds.greaterThan(0) ? [{ accountId: withheld.accounts.tds!, credit: withheld.totals.tds, description: "TDS withheld" }] : []),
     ],
     closingOverride,
   });
 }
+
+async function planBillDeductions(
+  tx: Tx, actor: Actor, vendor: { id: string; hasReturnProof: boolean }, date: string, currency: string,
+  bills: { id: string; docNo: string; total: Decimal; taxTotal: Decimal }[], wanted: Map<string, Decimal>, inputs: BillPaymentDeductions,
+) {
+  const planned: PlannedDeduction[] = await planPurchaseDeductions(tx, actor, { date, currency, hasReturnProof: vendor.hasReturnProof, bills, wanted, inputs });
+  return { planned, totals: deductionTotals(planned), accounts: await deductionAccounts(tx, actor.companyId, "PURCHASES", planned) };
+}
+type BillPaymentDeductions = z.output<typeof paymentSchema>["deductions"];
 
 async function createApplications(
   tx: Tx, actor: Actor, sourceId: string, sourceDate: string,
@@ -142,27 +162,32 @@ export async function payBills(actor: Actor, input: BillPaymentInput) {
       await assertPayFromAccount(tx, actor.companyId, data.paymentAccountId, true);
       const bills = await validateBillApplications(tx, actor.companyId, vendor.id, wanted, new Map());
       const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
+      const withheld = await planBillDeductions(tx, actor, vendor, date, company.homeCurrency, bills, wanted, data.deductions);
       const docNo = data.docNo || (await nextDocNo(tx, actor.companyId, "BILL_PAYMENT"));
       const doc = await tx.document.create({
         data: {
           companyId: actor.companyId, type: "BILL_PAYMENT", docNo, docDate: parseISODate(date), status: "POSTED",
           currency: company.homeCurrency, vendorId: vendor.id, depositAccountId: data.paymentAccountId,
           paymentMethod: data.paymentMethod, referenceNo: data.referenceNo, memo: data.memo,
-          total: amount, balance: amount, createdBy: actor.userId,
+          total: amount, balance: amount, withholdingTotal: withheld.totals.total, createdBy: actor.userId,
         },
       });
       const entry = await postBillPayment(
         tx, actor, { id: doc.id, docNo, date, vendorId: vendor.id, vendorName: vendor.name, paymentAccountId: data.paymentAccountId, amount },
-        1, data.closingOverride,
+        1, data.closingOverride, withheld,
       );
       await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
+      await recordDeductions(tx, actor, { paymentId: doc.id, version: 1, side: "PURCHASES", date, partyId: vendor.id, planned: withheld.planned });
       await createApplications(tx, actor, doc.id, date, bills, wanted);
       await recomputeBalances(tx, actor.companyId, [doc.id, ...wanted.keys()]);
       const unapplied = amount.minus(sum([...wanted.values()]));
       await writeAudit(tx, {
         companyId: actor.companyId, userId: actor.userId, action: "bill_payment.create", entityType: "document", entityId: doc.id,
         summary: `Paid ${money(amount)} to ${vendor.name} (bill payment ${docNo}, ledger entry ${entry.entryNo})${unapplied.isZero() ? "" : `; ${money(unapplied)} unapplied`}`,
-        newValue: { date, amount: money(amount), vendor: vendor.name, applied: bills.map((b) => ({ bill: b.docNo, amount: money(wanted.get(b.id)!) })) },
+        newValue: {
+          date, amount: money(amount), vendor: vendor.name, applied: bills.map((b) => ({ bill: b.docNo, amount: money(wanted.get(b.id)!) })),
+          ...(withheld.planned.length ? { vds: money(withheld.totals.vds), tds: money(withheld.totals.tds), cashPaid: money(amount.minus(withheld.totals.total)) } : {}),
+        },
       });
       return { documentId: doc.id, docNo, entryNo: entry.entryNo, unapplied: money(unapplied) };
     }),
@@ -190,6 +215,9 @@ export async function updateBillPayment(actor: Actor, id: string, input: BillPay
       const apps = await tx.application.findMany({ where: { companyId: actor.companyId, sourceDocumentId: id }, include: { target: true } });
       const own = data.vendorId === doc.vendorId ? new Map(apps.map((a) => [a.targetDocumentId, a.amount])) : new Map<string, Decimal>();
       const bills = await validateBillApplications(tx, actor.companyId, vendor.id, wanted, own);
+      const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
+      const withheld = await planBillDeductions(tx, actor, vendor, date, company.homeCurrency, bills, wanted, data.deductions);
+      await supersedeDeductions(tx, actor, id, "edit");
       const before = {
         date: toISODate(doc.docDate), amount: money(doc.total),
         applied: apps.map((a) => ({ bill: a.target.docNo, amount: money(a.amount) })),
@@ -207,14 +235,16 @@ export async function updateBillPayment(actor: Actor, id: string, input: BillPay
           docNo, docDate: parseISODate(date), vendorId: vendor.id, depositAccountId: data.paymentAccountId,
           paymentMethod: data.paymentMethod, referenceNo: data.referenceNo, memo: data.memo,
           total: amount, balance: amount, // applications were removed above; re-added below
+          withholdingTotal: withheld.totals.total,
           version,
         },
       });
       const entry = await postBillPayment(
         tx, actor, { id, docNo, date, vendorId: vendor.id, vendorName: vendor.name, paymentAccountId: data.paymentAccountId, amount },
-        version, data.closingOverride,
+        version, data.closingOverride, withheld,
       );
       await tx.document.update({ where: { id }, data: { currentJournalEntryId: entry.id } });
+      await recordDeductions(tx, actor, { paymentId: id, version, side: "PURCHASES", date, partyId: vendor.id, planned: withheld.planned });
       await createApplications(tx, actor, id, date, bills, wanted);
       await recomputeBalances(tx, actor.companyId, [id, ...apps.map((a) => a.targetDocumentId), ...wanted.keys()]);
       await writeAudit(tx, {
@@ -235,6 +265,7 @@ export async function voidBillPayment(actor: Actor, id: string, closingOverride?
     const doc = await loadDocument(tx, actor, id, ["BILL_PAYMENT"]);
     await guardBankLocked(tx, actor.companyId, doc, "void");
     if (doc.status === "VOID") throw validation("This bill payment has already been voided.");
+    await supersedeDeductions(tx, actor, id, "void");
     const apps = await tx.application.findMany({ where: { companyId: actor.companyId, sourceDocumentId: id }, include: { target: true } });
     await tx.application.deleteMany({ where: { id: { in: apps.map((a) => a.id) } } });
     const reversal = await reverseEntry(tx, { actor, entryId: doc.currentJournalEntryId!, closingOverride, memo: `Reversal: bill payment ${doc.docNo} voided` });

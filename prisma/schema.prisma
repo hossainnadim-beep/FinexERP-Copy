@@ -176,6 +176,29 @@ enum TaxDirection {
   INPUT // tax suffered on purchases
 }
 
+enum WithholdingKind {
+  VDS // VAT deducted at source (L3)
+  TDS // income tax deducted at source (L4); from customers it is Advance Income Tax (AIT)
+}
+
+enum WithholdingDirection {
+  DEDUCTED_BY_US // we withheld from a vendor and owe it to the government
+  DEDUCTED_FROM_US // a customer withheld from us; it is an asset until adjusted
+}
+
+/// What a withholding rate is applied to (configuration, never assumed).
+enum WithholdingBase {
+  VAT_AMOUNT // the VAT charged on the bill, in proportion to what is paid
+  NET_VALUE // the bill value excluding VAT, in proportion to what is paid
+  GROSS_PAYMENT // the amount settled by the payment
+}
+
+enum CertificateStatus {
+  OUTSTANDING // deduction recorded; certificate number not yet issued / received
+  COMPLETE
+  VOID
+}
+
 enum RateBasis {
   PERCENT // rate is in percentage points: 15 means 15%
   FIXED_PER_UNIT // rate is an amount per unit of quantity
@@ -296,28 +319,32 @@ model Company {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
-  documents           Document[]
-  journalEntries      JournalEntry[]
-  journalLines        JournalLine[]
-  closingOverrides    ClosingOverride[]
-  customers           Customer[]
-  vendors             Vendor[]
-  sequences           Sequence[]
-  paymentTerms        PaymentTerm[]
-  items               Item[]
-  documentLines       DocumentLine[]
-  applications        Application[]
-  depositItems        DepositItem[]
-  bankImportBatches   BankImportBatch[]
-  bankImportMappings  BankImportMapping[]
-  bankTransactions    BankTransaction[]
-  bankRules           BankRule[]
-  reconciliations     Reconciliation[]
-  reconciliationItems ReconciliationItem[]
-  taxSettings         TaxSettings?
-  taxCodes            TaxCode[]
-  taxRates            TaxRate[]
-  documentTaxLines    DocumentTaxLine[]
+  documents             Document[]
+  journalEntries        JournalEntry[]
+  journalLines          JournalLine[]
+  closingOverrides      ClosingOverride[]
+  customers             Customer[]
+  vendors               Vendor[]
+  sequences             Sequence[]
+  paymentTerms          PaymentTerm[]
+  items                 Item[]
+  documentLines         DocumentLine[]
+  applications          Application[]
+  depositItems          DepositItem[]
+  bankImportBatches     BankImportBatch[]
+  bankImportMappings    BankImportMapping[]
+  bankTransactions      BankTransaction[]
+  bankRules             BankRule[]
+  reconciliations       Reconciliation[]
+  reconciliationItems   ReconciliationItem[]
+  taxSettings           TaxSettings?
+  taxCodes              TaxCode[]
+  taxRates              TaxRate[]
+  documentTaxLines      DocumentTaxLine[]
+  withholdingCategories WithholdingCategory[]
+  withholdingRates      WithholdingRate[]
+  withholdings          Withholding[]
+  taxCertificates       TaxCertificate[]
 
   organization Organization     @relation(fields: [organizationId], references: [id])
   memberships  Membership[]
@@ -488,6 +515,7 @@ model Account {
   items                 Item[]
   documentLines         DocumentLine[]
   documentTaxLines      DocumentTaxLine[]
+  withholdings          Withholding[]
   depositDocuments      Document[]           @relation("DocumentDepositAccount")
   transferFromDocuments Document[]           @relation("DocumentFromAccount")
   bankImportBatches     BankImportBatch[]
@@ -525,18 +553,22 @@ model Customer {
   termsId        String? @map("terms_id") @db.Uuid
 
   // Registration details — optional at all times (L0.3, L1)
-  bin             String?
-  tin             String?
-  isVatRegistered Boolean? @map("is_vat_registered")
+  bin                   String?
+  tin                   String?
+  isVatRegistered       Boolean? @map("is_vat_registered")
+  /// Withholding category (L1), informational: what this customer usually deducts from us.
+  withholdingCategoryId String?  @map("withholding_category_id") @db.Uuid
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
 
-  company      Company       @relation(fields: [companyId], references: [id])
-  terms        PaymentTerm?  @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
-  journalLines JournalLine[]
-  documents    Document[]
-  bankRules    BankRule[]
+  company             Company              @relation(fields: [companyId], references: [id])
+  terms               PaymentTerm?         @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  withholdingCategory WithholdingCategory? @relation("CustomerWithholding", fields: [companyId, withholdingCategoryId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  journalLines        JournalLine[]
+  documents           Document[]
+  bankRules           BankRule[]
+  withholdings        Withholding[]
 
   @@unique([companyId, id])
   @@unique([companyId, name])
@@ -603,14 +635,23 @@ model Vendor {
   tin             String?
   isVatRegistered Boolean? @map("is_vat_registered")
 
+  /// Withholding set-up (L1, L3, L4). Optional; used as the default when paying the vendor.
+  tdsCategoryId  String? @map("tds_category_id") @db.Uuid
+  vdsCategoryId  String? @map("vds_category_id") @db.Uuid
+  /// False = the vendor has no proof of return submission, so the higher TDS rate applies.
+  hasReturnProof Boolean @default(true) @map("has_return_proof")
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
 
-  company      Company       @relation(fields: [companyId], references: [id])
-  terms        PaymentTerm?  @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  company      Company              @relation(fields: [companyId], references: [id])
+  terms        PaymentTerm?         @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  tdsCategory  WithholdingCategory? @relation("VendorTds", fields: [companyId, tdsCategoryId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  vdsCategory  WithholdingCategory? @relation("VendorVds", fields: [companyId, vdsCategoryId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   journalLines JournalLine[]
   documents    Document[]
   bankRules    BankRule[]
+  withholdings Withholding[]
 
   @@unique([companyId, id])
   @@unique([companyId, name])
@@ -669,10 +710,12 @@ model Document {
   convertedFromId  String?         @map("converted_from_id") @db.Uuid
 
   /// Tax pricing of the document: null = no tax applied (VAT off, or no line has a tax code).
-  taxPriceMode TaxPriceMode? @map("tax_price_mode")
+  taxPriceMode     TaxPriceMode? @map("tax_price_mode")
   /// VAT and SD included in `total` (display copies; the truth is document_tax_lines).
-  taxTotal     Decimal       @default(0) @map("tax_total") @db.Decimal(19, 4)
-  sdTotal      Decimal       @default(0) @map("sd_total") @db.Decimal(19, 4)
+  taxTotal         Decimal       @default(0) @map("tax_total") @db.Decimal(19, 4)
+  sdTotal          Decimal       @default(0) @map("sd_total") @db.Decimal(19, 4)
+  /// Payments: VDS + TDS deducted from `total`; cash that moved = total - withholdingTotal.
+  withholdingTotal Decimal       @default(0) @map("withholding_total") @db.Decimal(19, 4)
 
   /// The journal entry that currently represents this document (A6).
   currentJournalEntryId String? @map("current_journal_entry_id") @db.Uuid
@@ -696,6 +739,8 @@ model Document {
   convertedTo         Document[]           @relation("EstimateConversion")
   lines               DocumentLine[]
   taxLines            DocumentTaxLine[]
+  withholdings        Withholding[]        @relation("WithholdingPayment")
+  withheldOn          Withholding[]        @relation("WithholdingTarget")
   applicationsFrom    Application[]        @relation("ApplicationSource")
   applicationsTo      Application[]        @relation("ApplicationTarget")
   company             Company              @relation(fields: [companyId], references: [id])
@@ -1174,4 +1219,115 @@ model DocumentTaxLine {
   @@unique([documentId, lineNo, component])
   @@index([companyId, taxDate])
   @@map("document_tax_lines")
+}
+
+// ───────────────────────────── Withholding: VDS and TDS/AIT (Phase 6 step 3, OPTIONAL) ─────────────────────────────
+
+/// A withholding category (e.g. "Contractors", a VDS service group). Never hard-coded:
+/// the admin creates categories and effective-dated rates (CLAUDE.md L, J3).
+model WithholdingCategory {
+  id        String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String          @map("company_id") @db.Uuid
+  kind      WithholdingKind
+  name      String
+  /// What the rate applies to; chosen by the admin per category.
+  base      WithholdingBase
+  legalRef  String?         @map("legal_ref")
+  isActive  Boolean         @default(true) @map("is_active")
+  createdAt DateTime        @default(now()) @map("created_at") @db.Timestamptz
+
+  company      Company           @relation(fields: [companyId], references: [id])
+  rates        WithholdingRate[]
+  withholdings Withholding[]
+  tdsVendors   Vendor[]          @relation("VendorTds")
+  vdsVendors   Vendor[]          @relation("VendorVds")
+  customers    Customer[]        @relation("CustomerWithholding")
+
+  @@unique([companyId, id])
+  @@unique([companyId, kind, name])
+  @@map("withholding_categories")
+}
+
+/// Effective-dated rate of a category. `rate` is in percentage points of the base.
+/// `rateNoReturn` is the higher rate when the payee has no proof of return submission (L4).
+/// `threshold` is compared with the base of each payment line (nothing is withheld below it).
+model WithholdingRate {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String    @map("company_id") @db.Uuid
+  categoryId    String    @map("category_id") @db.Uuid
+  rate          Decimal   @db.Decimal(18, 8)
+  rateNoReturn  Decimal?  @map("rate_no_return") @db.Decimal(18, 8)
+  threshold     Decimal?  @db.Decimal(19, 4)
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  legalRef      String?   @map("legal_ref")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  company  Company             @relation(fields: [companyId], references: [id])
+  category WithholdingCategory @relation(fields: [companyId, categoryId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([companyId, id])
+  @@index([companyId, categoryId, effectiveFrom])
+  @@map("withholding_rates")
+}
+
+/// One deduction on one payment line: a VDS or TDS/AIT amount withheld from `payment` while
+/// settling `target` (a bill or an invoice). Replaced (is_current = false) when the payment is edited.
+model Withholding {
+  id                String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String               @map("company_id") @db.Uuid
+  paymentDocumentId String               @map("payment_document_id") @db.Uuid
+  /// The payment's version this row belongs to (a payment edit creates a new version).
+  paymentVersion    Int                  @map("payment_version")
+  isCurrent         Boolean              @default(true) @map("is_current")
+  targetDocumentId  String               @map("target_document_id") @db.Uuid
+  kind              WithholdingKind
+  direction         WithholdingDirection
+  vendorId          String?              @map("vendor_id") @db.Uuid
+  customerId        String?              @map("customer_id") @db.Uuid
+  categoryId        String?              @map("category_id") @db.Uuid
+  /// What the rate was applied to (0 when the amount was typed in, e.g. from a customer's certificate).
+  baseAmount        Decimal              @map("base_amount") @db.Decimal(19, 4)
+  rateApplied       Decimal              @map("rate_applied") @db.Decimal(18, 8)
+  amount            Decimal              @db.Decimal(19, 4)
+  accountId         String               @map("account_id") @db.Uuid
+  taxDate           DateTime             @map("tax_date") @db.Date
+
+  company     Company              @relation(fields: [companyId], references: [id])
+  payment     Document             @relation("WithholdingPayment", fields: [companyId, paymentDocumentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  target      Document             @relation("WithholdingTarget", fields: [companyId, targetDocumentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  vendor      Vendor?              @relation(fields: [companyId, vendorId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  customer    Customer?            @relation(fields: [companyId, customerId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  category    WithholdingCategory? @relation(fields: [companyId, categoryId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  account     Account              @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  certificate TaxCertificate?
+
+  @@unique([companyId, id])
+  @@unique([paymentDocumentId, paymentVersion, targetDocumentId, kind])
+  @@index([companyId, taxDate])
+  @@map("withholdings")
+}
+
+/// Mushak-6.6 (VDS) or TDS/AIT certificate for one deduction: issued by us (deducted by us)
+/// or received from a customer (deducted from us). Starts OUTSTANDING; recording the
+/// certificate number makes it COMPLETE. Treasury challan details are added in step 4.
+model TaxCertificate {
+  id            String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String            @map("company_id") @db.Uuid
+  withholdingId String            @unique @map("withholding_id") @db.Uuid
+  status        CertificateStatus @default(OUTSTANDING)
+  certificateNo String?           @map("certificate_no")
+  issueDate     DateTime?         @map("issue_date") @db.Date
+  challanNo     String?           @map("challan_no")
+  challanDate   DateTime?         @map("challan_date") @db.Date
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+  voidedAt      DateTime?         @map("voided_at") @db.Timestamptz
+
+  company     Company     @relation(fields: [companyId], references: [id])
+  withholding Withholding @relation(fields: [companyId, withholdingId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([companyId, id])
+  @@unique([companyId, withholdingId])
+  @@map("tax_certificates")
 }
