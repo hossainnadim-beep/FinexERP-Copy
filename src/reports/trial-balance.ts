@@ -3,7 +3,7 @@ import { assertCan, type Actor } from "@/lib/rbac";
 import { parseISODate, type ISODate } from "@/ledger/dates";
 import { assertLedgerIntegrity, IntegrityError } from "@/ledger/integrity";
 import { type Decimal, ZERO } from "@/ledger/money";
-import { balancesAsAt, loadReportAccounts } from "./engine/ledger-lines";
+import { balancesAsAt, loadReportAccounts, type Basis } from "./engine/ledger-lines";
 
 /**
  * Trial Balance as at a date (management report, QBO layout).
@@ -13,7 +13,8 @@ import { balancesAsAt, loadReportAccounts } from "./engine/ledger-lines";
  * earlier years is included in Retained Earnings. No closing entry exists in
  * the ledger — the roll-forward is calculated here, so the totals still tie.
  *
- * Accrual basis only for now; the Cash/Accrual toggle arrives in Phase 7 step 2.
+ * Accrual or cash basis (H6). On the cash basis the two report-only
+ * "Unapplied" accounts can appear; they have no account code.
  */
 
 export interface TrialBalanceRow {
@@ -32,7 +33,7 @@ export interface TrialBalanceRow {
 
 export interface TrialBalance {
   asOf: ISODate;
-  basis: "ACCRUAL";
+  basis: Basis;
   fiscalYearStart: ISODate;
   rows: TrialBalanceRow[];
   totalDebit: string;
@@ -41,7 +42,7 @@ export interface TrialBalance {
   priorYearEarnings: string;
 }
 
-export async function getTrialBalance(actor: Actor, asOf: ISODate): Promise<TrialBalance> {
+export async function getTrialBalance(actor: Actor, asOf: ISODate, basis: Basis = "ACCRUAL"): Promise<TrialBalance> {
   assertCan(actor, "reports.view");
   parseISODate(asOf, "report date"); // validates; dates go to SQL as ISO text
   return withCompany(actor.companyId, async (tx) => {
@@ -51,8 +52,8 @@ export async function getTrialBalance(actor: Actor, asOf: ISODate): Promise<Tria
       select: { fiscalYearStartMonth: true },
     });
     // Balances come from the report engine (Phase 7), with the year-end roll-forward applied.
-    const accounts = await loadReportAccounts(tx, actor.companyId);
-    const asAt = await balancesAsAt(tx, actor.companyId, accounts, asOf, company.fiscalYearStartMonth, "ACCRUAL");
+    const accounts = await loadReportAccounts(tx, actor.companyId, basis);
+    const asAt = await balancesAsAt(tx, actor.companyId, accounts, asOf, company.fiscalYearStartMonth, basis);
     const fyStart = asAt.fiscalYearStart;
     const priorYearPL = asAt.priorYearEarnings.negated(); // debit-positive
     const net = new Map<string, Decimal>(asAt.balances); // debit-positive
@@ -88,7 +89,7 @@ export async function getTrialBalance(actor: Actor, asOf: ISODate): Promise<Tria
     }
     return {
       asOf,
-      basis: "ACCRUAL",
+      basis,
       fiscalYearStart: fyStart,
       rows,
       totalDebit: totalDebit.toFixed(2),

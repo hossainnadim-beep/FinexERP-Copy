@@ -1,16 +1,20 @@
 import { Prisma, type Tx } from "@/lib/db";
-import { validation } from "@/lib/errors";
 import { fiscalYearStart, type ISODate } from "@/ledger/dates";
 import { Decimal, ZERO } from "@/ledger/money";
+import { cashAdjustments, VIRTUAL_ACCOUNTS } from "./cash-basis";
 
 /**
  * The one place reports read the ledger (Phase 7 plan, 2.1).
  *
  * The ledger is always accrual (CLAUDE.md A9). The cash basis is a view
- * calculated from the same lines (H1); it is added to this module in
- * Phase 7 step 2, so every report built on it gets the toggle at once.
+ * calculated from the same lines plus the adjustment lines of cash-basis.ts
+ * (H1), so every report built on this module gets the Cash/Accrual toggle.
  */
 export type Basis = "ACCRUAL" | "CASH";
+
+export function parseBasis(value: string | undefined | null, fallback: Basis): Basis {
+  return value === "CASH" || value === "ACCRUAL" ? value : fallback;
+}
 
 export const BASIS_LABEL: Record<Basis, string> = { ACCRUAL: "Accrual basis", CASH: "Cash basis" };
 
@@ -29,13 +33,18 @@ export interface ReportAccount {
   systemRole: string | null;
 }
 
-export async function loadReportAccounts(tx: Tx, companyId: string): Promise<ReportAccount[]> {
+/** The company's accounts; on the cash basis, plus the two report-only "Unapplied" accounts. */
+export async function loadReportAccounts(tx: Tx, companyId: string, basis: Basis = "ACCRUAL"): Promise<ReportAccount[]> {
   const accounts = await tx.account.findMany({
     where: { companyId },
     include: { accountType: true },
     orderBy: { code: "asc" },
   });
-  return accounts.map((a) => ({
+  const virtual: ReportAccount[] =
+    basis === "CASH"
+      ? VIRTUAL_ACCOUNTS.map((v) => ({ ...v, code: "", parentId: null, twoWay: false, systemRole: null }))
+      : [];
+  return [...accounts.map((a): ReportAccount => ({
     id: a.id,
     code: a.code,
     name: a.name,
@@ -46,7 +55,7 @@ export async function loadReportAccounts(tx: Tx, companyId: string): Promise<Rep
     normalSide: (a.accountType.normalBalance === "DEBIT") !== a.isContra ? "DEBIT" : "CREDIT",
     twoWay: a.systemRole === "FX_GAIN_LOSS" || a.systemRole === "ROUNDING",
     systemRole: a.systemRole,
-  }));
+  })), ...virtual];
 }
 
 export const isProfitOrLoss = (a: Pick<ReportAccount, "accountClass">) =>
@@ -62,7 +71,6 @@ export async function accountMovements(
   range: { from: ISODate | null; to: ISODate },
   basis: Basis,
 ): Promise<Map<string, Decimal>> {
-  if (basis !== "ACCRUAL") throw validation("Cash basis reports are not available yet.");
   const rows = await tx.$queryRaw<{ account_id: string; d: string; c: string }[]>(Prisma.sql`
     SELECT account_id, sum(home_debit)::text AS d, sum(home_credit)::text AS c
       FROM journal_lines
@@ -74,6 +82,14 @@ export async function accountMovements(
   for (const r of rows) {
     const net = new Decimal(r.d).minus(r.c);
     if (!net.isZero()) out.set(r.account_id, net);
+  }
+  if (basis === "CASH") {
+    for (const adj of await cashAdjustments(tx, companyId)) {
+      if (adj.date > range.to || (range.from && adj.date < range.from)) continue;
+      const net = (out.get(adj.accountId) ?? ZERO).plus(adj.amount);
+      if (net.isZero()) out.delete(adj.accountId);
+      else out.set(adj.accountId, net);
+    }
   }
   return out;
 }

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { IntegrityPanel } from "@/components/integrity-panel";
 import { PageHeader } from "@/components/page-header";
 import { ReportHeader } from "@/components/report-header";
+import { BasisSelect, CashBasisNote } from "@/components/reports/statement";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { IntegrityError } from "@/ledger/integrity";
@@ -9,6 +10,7 @@ import { AppError } from "@/lib/errors";
 import { formatAmount, formatISODate, todayISO } from "@/lib/format";
 import { requireActor, requirePagePermission } from "@/lib/session";
 import { getCompany } from "@/modules/companies/service";
+import { BASIS_LABEL, parseBasis } from "@/reports/engine/ledger-lines";
 import { getTrialBalance, type TrialBalance } from "@/reports/trial-balance";
 
 export const metadata = { title: "Trial Balance" };
@@ -18,19 +20,21 @@ export default async function TrialBalancePage({
   searchParams,
 }: {
   params: Promise<{ companyId: string }>;
-  searchParams: Promise<{ asOf?: string }>;
+  searchParams: Promise<{ asOf?: string; basis?: string }>;
 }) {
   const { companyId } = await params;
-  const asOf = (await searchParams).asOf || todayISO();
+  const sp = await searchParams;
+  const asOf = sp.asOf || todayISO();
   const { actor } = await requireActor(companyId);
   requirePagePermission(actor, "reports.view");
   const company = await getCompany(actor);
+  const basis = parseBasis(sp.basis, company.accountingMethod);
 
   let tb: TrialBalance | null = null;
   let failure: IntegrityError | null = null;
   let error: string | null = null;
   try {
-    tb = await getTrialBalance(actor, asOf);
+    tb = await getTrialBalance(actor, asOf, basis);
   } catch (e) {
     if (e instanceof IntegrityError) failure = e;
     else if (e instanceof AppError) error = e.message;
@@ -38,7 +42,7 @@ export default async function TrialBalancePage({
   }
   const money = (v: string) => (v ? formatAmount(v, company.numberFormat) : "");
   const glLink = (accountId: string) =>
-    `/c/${companyId}/reports/general-ledger?from=${tb!.fiscalYearStart}&to=${asOf}&account=${accountId}`;
+    `/c/${companyId}/reports/general-ledger?from=${tb!.fiscalYearStart}&to=${asOf}&account=${accountId}&basis=${basis}`;
 
   return (
     <>
@@ -48,6 +52,7 @@ export default async function TrialBalancePage({
             As at
             <Input type="date" name="asOf" defaultValue={asOf} className="h-8 w-40" />
           </label>
+          <BasisSelect basis={basis} />
           <Button type="submit" variant="outline" size="sm">Run report</Button>
         </form>
       </PageHeader>
@@ -58,7 +63,7 @@ export default async function TrialBalancePage({
       ) : null}
       {tb ? (
         <div className="max-w-4xl rounded-lg border bg-card p-5">
-          <ReportHeader company={company.name} title="Trial Balance" period={`As at ${formatISODate(tb.asOf, company.dateFormat)}`} basis="Accrual basis" />
+          <ReportHeader company={company.name} title="Trial Balance" period={`As at ${formatISODate(tb.asOf, company.dateFormat)}`} basis={BASIS_LABEL[tb.basis]} />
           {tb.rows.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">No transactions up to this date.</p>
           ) : (
@@ -73,7 +78,7 @@ export default async function TrialBalancePage({
               </thead>
               <tbody>
                 {tb.rows.map((r) => (
-                  <tr key={r.accountId} className="border-b" data-testid={`tb-${r.code}`}>
+                  <tr key={r.accountId} className="border-b" data-testid={`tb-${r.code || r.name}`}>
                     <td className="py-1.5 font-mono text-xs">{r.code}</td>
                     <td className="py-1.5">
                       <Link href={glLink(r.accountId)} className="hover:underline">{r.name}</Link>
@@ -104,6 +109,7 @@ export default async function TrialBalancePage({
           <p className="mt-4 text-xs text-muted-foreground">
             Income and expense accounts show the fiscal year from {formatISODate(tb.fiscalYearStart, company.dateFormat)}. Earlier years are closed to Retained Earnings automatically. Click an account to open its General Ledger.
           </p>
+          <CashBasisNote basis={tb.basis} />
         </div>
       ) : null}
     </>

@@ -56,7 +56,7 @@ export async function getBalanceSheet(
       where: { id: actor.companyId },
       select: { fiscalYearStartMonth: true },
     });
-    const accounts = await loadReportAccounts(tx, actor.companyId);
+    const accounts = await loadReportAccounts(tx, actor.companyId, basis);
     const asAt: BalancesAsAt[] = [];
     for (const date of columns) {
       asAt.push(await balancesAsAt(tx, actor.companyId, accounts, date, company.fiscalYearStartMonth, basis));

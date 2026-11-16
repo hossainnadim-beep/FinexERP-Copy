@@ -21,13 +21,16 @@ async function login(page: Page) {
 
 async function postJournal(page: Page, date: string, debit: string, credit: string, amount: string) {
   await page.goto(`${base}/journals/new`);
-  await page.getByLabel("Journal date").fill(date);
   await page.getByLabel("Memo").fill("Reports test");
   await page.getByLabel("Line 1 account").selectOption({ label: debit });
   await page.getByLabel("Line 1 debit").fill(amount);
   await page.getByLabel("Line 2 account").selectOption({ label: credit });
   await page.getByLabel("Line 2 credit").fill(amount);
   await expect(page.getByTestId("balance-status")).toHaveText("Balanced");
+  // The date goes in last, once the form is interactive, and is checked: a date typed
+  // before the form has loaded can be replaced by today's date.
+  await page.getByLabel("Journal date").fill(date);
+  await expect(page.getByLabel("Journal date")).toHaveValue(date);
   await page.getByRole("button", { name: "Post journal" }).click();
   await expect(page.getByTestId("journal-status")).toHaveText("Posted");
 }
@@ -99,4 +102,55 @@ test("Balance Sheet: ties, Retained Earnings after year end, Net Income opens th
   await bs.getByRole("link", { name: "Net Income" }).click();
   await expect(page).toHaveURL(/reports\/profit-and-loss\?from=2026-07-01&to=2026-08-31/);
   await expect(page.getByTestId("net-income")).toContainText("50,000.00");
+});
+
+test("Cash/Accrual toggle: an unpaid invoice counts on the accrual basis only, then follows the payment", async ({ page }) => {
+  test.setTimeout(120_000);
+  await login(page);
+  // A customer, a service and an unpaid invoice of 20,000.
+  await page.goto(`${base}/customers/new`);
+  await page.getByLabel("Customer display name").fill("Jamuna Stores");
+  await page.getByRole("button", { name: "Create customer" }).click();
+  await expect(page.getByRole("heading", { name: "Jamuna Stores" })).toBeVisible();
+  await page.goto(`${base}/items/new`);
+  await page.getByLabel("Name").fill("Consulting");
+  await page.getByLabel("Sales price / rate").fill("20000");
+  await page.getByLabel("Income account").selectOption({ label: "4100 Service Revenue" });
+  await page.getByRole("button", { name: "Create item" }).click();
+  await expect(page.getByTestId("item-Consulting")).toContainText("4100 Service Revenue");
+  await page.goto(`${base}/sales/new/invoice`);
+  await page.getByLabel("Customer", { exact: true }).selectOption({ label: "Jamuna Stores" });
+  await page.getByLabel("Invoice date").fill("2026-09-10");
+  await page.getByLabel("Line 1 product or service").selectOption({ label: "Consulting" });
+  await page.getByLabel("Line 1 quantity").fill("1");
+  await expect(page.getByTestId("doc-total")).toHaveText("20,000.00");
+  await page.getByRole("button", { name: "Save invoice" }).click();
+  await expect(page.getByRole("heading", { name: "Invoice 1", exact: true })).toBeVisible();
+
+  const url = (report: string, basis: string) => `${base}/reports/${report}&basis=${basis}`;
+  // Accrual: the invoice is income and a receivable.
+  await page.goto(url("profit-and-loss?from=2026-09-01&to=2026-09-30", "ACCRUAL"));
+  await expect(page.getByTestId("report-basis")).toHaveText("Accrual basis");
+  await expect(page.getByTestId("net-income")).toContainText("20,000.00");
+  // Cash: nothing received yet, and the report says what it is.
+  await page.getByLabel("Accounting method").selectOption("CASH");
+  await page.getByRole("button", { name: "Run report" }).click();
+  await expect(page.getByTestId("report-basis")).toHaveText("Cash basis");
+  await expect(page.getByText("No income or expenses in this period.")).toBeVisible();
+  await expect(page.getByTestId("cash-basis-note")).toContainText("not an IFRS statement");
+
+  // The cash-basis Balance Sheet still ties and shows no receivable.
+  await page.goto(url("balance-sheet?asOf=2026-09-30", "CASH"));
+  await expect(page.getByTestId("report-basis")).toHaveText("Cash basis");
+  await expect(page.getByTestId("balance-sheet").getByTestId("total-assets")).toContainText("11,30,000.00");
+  await expect(page.getByTestId("balance-sheet").getByTestId("row-1200")).toHaveCount(0);
+  await page.goto(url("balance-sheet?asOf=2026-09-30", "ACCRUAL"));
+  await expect(page.getByTestId("balance-sheet").getByTestId("row-1200")).toContainText("20,000.00");
+  await expect(page.getByTestId("balance-sheet").getByTestId("total-assets")).toContainText("11,50,000.00");
+
+  // Trial Balance on the cash basis balances too.
+  await page.goto(url("trial-balance?asOf=2026-09-30", "CASH"));
+  await expect(page.getByTestId("report-basis")).toHaveText("Cash basis");
+  await expect(page.getByTestId("tb-total-debit")).toHaveText(await page.getByTestId("tb-total-credit").innerText());
+  await expect(page.getByTestId("tb-1200")).toHaveCount(0);
 });

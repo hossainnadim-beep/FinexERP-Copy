@@ -2,7 +2,7 @@ import { NativeSelect } from "@/components/form";
 import { IntegrityPanel } from "@/components/integrity-panel";
 import { PageHeader } from "@/components/page-header";
 import { ReportHeader } from "@/components/report-header";
-import { GroupBlock, InterlinkPanel, StatementTable, TotalRow } from "@/components/reports/statement";
+import { BasisSelect, CashBasisNote, GroupBlock, InterlinkPanel, StatementTable, TotalRow } from "@/components/reports/statement";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { fiscalYearStart } from "@/ledger/dates";
@@ -12,7 +12,7 @@ import { formatAmount, formatISODate, todayISO } from "@/lib/format";
 import { requireActor, requirePagePermission } from "@/lib/session";
 import { getCompany } from "@/modules/companies/service";
 import { InterlinkError } from "@/reports/engine/interlink";
-import { BASIS_LABEL } from "@/reports/engine/ledger-lines";
+import { BASIS_LABEL, parseBasis } from "@/reports/engine/ledger-lines";
 import { COMPARE_OPTIONS, parseCompare } from "@/reports/engine/periods";
 import type { ReportRow } from "@/reports/management/layout";
 import { getProfitAndLoss, type ProfitAndLoss } from "@/reports/management/profit-and-loss";
@@ -24,7 +24,7 @@ export default async function ProfitAndLossPage({
   searchParams,
 }: {
   params: Promise<{ companyId: string }>;
-  searchParams: Promise<{ from?: string; to?: string; compare?: string }>;
+  searchParams: Promise<{ from?: string; to?: string; compare?: string; basis?: string }>;
 }) {
   const { companyId } = await params;
   const sp = await searchParams;
@@ -34,13 +34,14 @@ export default async function ProfitAndLossPage({
   const to = sp.to || todayISO();
   const from = sp.from || fiscalYearStart(to, company.fiscalYearStartMonth);
   const compare = parseCompare(sp.compare);
+  const basis = parseBasis(sp.basis, company.accountingMethod);
 
   let pl: ProfitAndLoss | null = null;
   let failure: IntegrityError | null = null;
   let untied: InterlinkError | null = null;
   let error: string | null = null;
   try {
-    pl = await getProfitAndLoss(actor, { from, to, compare });
+    pl = await getProfitAndLoss(actor, { from, to, compare, basis });
   } catch (e) {
     if (e instanceof IntegrityError) failure = e;
     else if (e instanceof InterlinkError) untied = e;
@@ -50,7 +51,7 @@ export default async function ProfitAndLossPage({
   const money = (v: string) => formatAmount(v, company.numberFormat);
   const date = (iso: string) => formatISODate(iso, company.dateFormat);
   // Drill-down (J4): an account opens its General Ledger for the report period.
-  const href = (r: ReportRow) => (r.accountId ? `/c/${companyId}/reports/general-ledger?from=${from}&to=${to}&account=${r.accountId}` : null);
+  const href = (r: ReportRow) => (r.accountId ? `/c/${companyId}/reports/general-ledger?from=${from}&to=${to}&account=${r.accountId}&basis=${basis}` : null);
   const span = pl?.columns.length ?? 1;
   const empty = pl ? [pl.income, pl.costOfSales, pl.expenses, pl.otherIncome, pl.otherExpenses].every((g) => g.rows.length === 0) : false;
 
@@ -74,6 +75,7 @@ export default async function ProfitAndLossPage({
               ))}
             </NativeSelect>
           </label>
+          <BasisSelect basis={basis} />
           <Button type="submit" variant="outline" size="sm">Run report</Button>
         </form>
       </PageHeader>
@@ -102,6 +104,7 @@ export default async function ProfitAndLossPage({
             </StatementTable>
           )}
           <p className="mt-4 text-xs text-muted-foreground">Click an account to open its General Ledger for the period.</p>
+          <CashBasisNote basis={pl.basis} />
         </div>
       ) : null}
     </>

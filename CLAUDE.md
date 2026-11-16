@@ -561,3 +561,30 @@ Available only when the Mushak forms switch is ON.
   database change. Not done in this step: General Ledger still has its own
   query (moves in step 2 with the cash basis); passing basis CASH is refused
   until step 2; the only typecheck errors are the two Phase 6 step 3 ones.
+- Phase 7 step 2 of 7 (cash basis): BUILT on 16/11/2026, not committed,
+  awaiting my check. 366 Vitest tests pass. Playwright: 38 of 48 flows pass,
+  including the 4 reports flows; the purchases flows and one tax flow fail
+  because the New Vendor page crashes (`withholding` is not passed to the
+  vendor form — unfinished Phase 6 step 3 WIP, not this step), and 8 flows
+  after them did not run. Built: `src/reports/engine/cash-basis.ts`
+  (calculated adjustment lines, nothing stored or posted), the Cash/Accrual
+  toggle on Profit and Loss, Balance Sheet, Trial Balance and General Ledger,
+  default from the company's accounting method, "Cash basis" label and a
+  "not an IFRS statement" note, report-only rows "Unapplied Cash Payment
+  Income" and "Unapplied Cash Bill Payment Expense", General Ledger moved
+  onto the engine, document links in the General Ledger fixed for purchases
+  and banking. Tested on both bases (H11): unpaid, partly paid, paid in a
+  later period and in a later fiscal year, credit note applied, unapplied
+  payment, refund, void, edit, sales receipt, bill with a Balance Sheet line,
+  vendor credit, unapplied bill payment, expense, VAT on a partly paid
+  invoice, payment split with TDS. All cash-basis figures are QBO-UNVERIFIED
+  (decisions Q1–Q5). Moved to step 5: Journal and Transaction Detail reports.
+  Known limits: two applications of one credit to one invoice are stored as
+  one row dated on the later date (Phase 3), so cash recognition follows the
+  later date; foreign-currency documents wait for Phase 8.
+- 16/11/2026, after the two entries above: the vendor pages left broken by
+  the Phase 6 step 3 WIP are FIXED (the New Vendor and Vendor pages now pass
+  the withholding data and the three new fields to the vendor form; not
+  committed). The typecheck is clean, 366 Vitest tests pass and all 48
+  Playwright flows pass. Phase 6 step 3 itself is still WIP and unreviewed;
+  Phase 7 step 2 still awaits my check.

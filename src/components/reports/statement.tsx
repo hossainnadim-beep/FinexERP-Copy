@@ -1,8 +1,32 @@
 import Link from "next/link";
+import { NativeSelect } from "@/components/form";
 import type { InterlinkError } from "@/reports/engine/interlink";
 import type { ReportGroup, ReportRow } from "@/reports/management/layout";
 
 /** Shared table parts for the management statements (Profit and Loss, Balance Sheet). */
+
+/** Cash/Accrual toggle (H2): overrides the company's default accounting method for this run. */
+export function BasisSelect({ basis }: { basis: "ACCRUAL" | "CASH" }) {
+  return (
+    <label className="grid gap-1 text-xs text-muted-foreground">
+      Accounting method
+      <NativeSelect name="basis" defaultValue={basis} className="w-28">
+        <option value="ACCRUAL">Accrual</option>
+        <option value="CASH">Cash</option>
+      </NativeSelect>
+    </label>
+  );
+}
+
+/** Shown under every cash-basis report (H9): a management view, never an IFRS statement. */
+export function CashBasisNote({ basis }: { basis: "ACCRUAL" | "CASH" }) {
+  if (basis !== "CASH") return null;
+  return (
+    <p className="mt-2 text-xs text-muted-foreground" data-testid="cash-basis-note">
+      Cash basis is a management report calculated from the accrual ledger: invoices and bills count when, and to the extent that, they are paid. It is not an IFRS statement.
+    </p>
+  );
+}
 
 type Money = (value: string) => string;
 

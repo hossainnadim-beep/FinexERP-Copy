@@ -25,7 +25,7 @@ export interface TaxPostingsCheck {
 }
 
 const TAX_DOC_TYPES = ["INVOICE", "SALES_RECEIPT", "CREDIT_NOTE", "BILL", "EXPENSE", "CHEQUE", "VENDOR_CREDIT"];
-const TAX_ROLES = ["VAT_OUTPUT_PAYABLE", "SD_PAYABLE", "VAT_INPUT_RECEIVABLE"];
+export const TAX_ROLES = ["VAT_OUTPUT_PAYABLE", "SD_PAYABLE", "VAT_INPUT_RECEIVABLE"];
 
 export async function verifyTaxPostings(tx: Tx, companyId: string, asOf: ISODate): Promise<TaxPostingsCheck> {
   parseISODate(asOf, "date");

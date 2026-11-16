@@ -169,7 +169,8 @@ describe("Profit and Loss and Balance Sheet (management, accrual)", () => {
   it("validates dates, permissions and the basis", async () => {
     await expectAppError(getProfitAndLoss(c.actor, { from: "2026-07-01", to: "2026-06-30" }), "VALIDATION", "start date must be on or before");
     await expectAppError(getBalanceSheet(c.actor, { asOf: "30/06/2026" }), "VALIDATION");
-    await expectAppError(getProfitAndLoss(c.actor, { from: "2025-07-01", to: "2026-06-30", basis: "CASH" }), "VALIDATION", "Cash basis reports are not available yet");
+    // Manual journals appear on both bases exactly as entered (H4).
+    expect(await getProfitAndLoss(c.actor, { from: "2025-07-01", to: "2026-06-30", basis: "CASH" })).toMatchObject({ basis: "CASH", netIncome: ["73000.00"] });
     const viewer = await makeMember(c.actor, "VIEW_ONLY");
     expect((await getBalanceSheet(viewer, { asOf: "2026-06-30" })).totalAssets).toEqual(["1573000.00"]);
   });

@@ -3,6 +3,7 @@ import { NativeSelect } from "@/components/form";
 import { IntegrityPanel } from "@/components/integrity-panel";
 import { PageHeader } from "@/components/page-header";
 import { ReportHeader } from "@/components/report-header";
+import { BasisSelect, CashBasisNote } from "@/components/reports/statement";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { fiscalYearStart } from "@/ledger/dates";
@@ -13,6 +14,7 @@ import { requireActor, requirePagePermission } from "@/lib/session";
 import { listAccounts } from "@/modules/accounts/service";
 import { getCompany } from "@/modules/companies/service";
 import { DOC_LABEL } from "@/modules/sales/common";
+import { BASIS_LABEL, parseBasis } from "@/reports/engine/ledger-lines";
 import { getGeneralLedger, type GeneralLedger } from "@/reports/general-ledger";
 
 export const metadata = { title: "General Ledger" };
@@ -22,13 +24,14 @@ export default async function GeneralLedgerPage({
   searchParams,
 }: {
   params: Promise<{ companyId: string }>;
-  searchParams: Promise<{ from?: string; to?: string; account?: string }>;
+  searchParams: Promise<{ from?: string; to?: string; account?: string; basis?: string }>;
 }) {
   const { companyId } = await params;
   const sp = await searchParams;
   const { actor } = await requireActor(companyId);
   requirePagePermission(actor, "reports.view");
   const [company, accounts] = await Promise.all([getCompany(actor), listAccounts(actor, { includeInactive: true })]);
+  const basis = parseBasis(sp.basis, company.accountingMethod);
   const to = sp.to || todayISO();
   let from = sp.from || "";
   if (!from) {
@@ -43,7 +46,7 @@ export default async function GeneralLedgerPage({
   let failure: IntegrityError | null = null;
   let error: string | null = null;
   try {
-    gl = await getGeneralLedger(actor, { from, to, accountId: sp.account || null });
+    gl = await getGeneralLedger(actor, { from, to, accountId: sp.account || null, basis });
   } catch (e) {
     if (e instanceof IntegrityError) failure = e;
     else if (e instanceof AppError) error = e.message;
@@ -53,6 +56,12 @@ export default async function GeneralLedgerPage({
   /** Debit-positive balance shown as an amount with Dr / Cr. */
   const balance = (v: string) => (v === "0.00" ? "0.00" : `${formatAmount(v.replace("-", ""), company.numberFormat)} ${v.startsWith("-") ? "Cr" : "Dr"}`);
   const date = (iso: string) => formatISODate(iso, company.dateFormat);
+  const PURCHASE_TYPES = ["BILL", "BILL_PAYMENT", "EXPENSE", "CHEQUE", "VENDOR_CREDIT"];
+  const docHref = (type: string, id: string) =>
+    type === "JOURNAL" ? `/c/${companyId}/journals/${id}`
+    : type === "BANK_DEPOSIT" ? `/c/${companyId}/banking/deposits/${id}`
+    : type === "TRANSFER" ? `/c/${companyId}/banking/transfers/${id}`
+    : `/c/${companyId}/${PURCHASE_TYPES.includes(type) ? "purchases" : "sales"}/${id}`;
 
   return (
     <>
@@ -75,6 +84,7 @@ export default async function GeneralLedgerPage({
               ))}
             </NativeSelect>
           </label>
+          <BasisSelect basis={basis} />
           <Button type="submit" variant="outline" size="sm">Run report</Button>
         </form>
       </PageHeader>
@@ -85,7 +95,7 @@ export default async function GeneralLedgerPage({
       ) : null}
       {gl ? (
         <div className="rounded-lg border bg-card p-5">
-          <ReportHeader company={company.name} title="General Ledger" period={`${date(gl.from)} to ${date(gl.to)}`} basis="Accrual basis" />
+          <ReportHeader company={company.name} title="General Ledger" period={`${date(gl.from)} to ${date(gl.to)}`} basis={BASIS_LABEL[gl.basis]} />
           {gl.accounts.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">No transactions in this period.</p>
           ) : (
@@ -122,7 +132,7 @@ export default async function GeneralLedgerPage({
                           <td className="py-1">
                             {l.documentId ? (
                               <Link
-                                href={l.documentType === "JOURNAL" ? `/c/${companyId}/journals/${l.documentId}` : `/c/${companyId}/sales/${l.documentId}`}
+                                href={docHref(l.documentType ?? "JOURNAL", l.documentId)}
                                 className="underline-offset-4 hover:underline"
                               >
                                 {DOC_LABEL[l.documentType ?? "JOURNAL"]} {l.docNo}
@@ -157,6 +167,7 @@ export default async function GeneralLedgerPage({
               ))}
             </div>
           )}
+          <CashBasisNote basis={gl.basis} />
         </div>
       ) : null}
     </>

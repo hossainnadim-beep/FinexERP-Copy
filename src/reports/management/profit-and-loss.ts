@@ -94,7 +94,8 @@ export async function getProfitAndLoss(
   const columns = comparative ? [range, comparative] : [range];
   return withCompany(actor.companyId, async (tx) => {
     await assertLedgerIntegrity(tx, actor.companyId, params.to);
-    const accounts = await loadReportAccounts(tx, actor.companyId);
-    return (await profitAndLossTx(tx, actor.companyId, accounts, columns, params.basis ?? "ACCRUAL")).report;
+    const basis = params.basis ?? "ACCRUAL";
+    const accounts = await loadReportAccounts(tx, actor.companyId, basis);
+    return (await profitAndLossTx(tx, actor.companyId, accounts, columns, basis)).report;
   });
 }

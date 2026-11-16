@@ -5,9 +5,15 @@ import { assertCan, type Actor } from "@/lib/rbac";
 import { addDays, fiscalYearStart, nextFiscalYearStart, parseISODate, type ISODate } from "@/ledger/dates";
 import { assertLedgerIntegrity } from "@/ledger/integrity";
 import { Decimal, ZERO } from "@/ledger/money";
+import { cashAdjustments, isVirtualAccount } from "./engine/cash-basis";
+import { isProfitOrLoss, loadReportAccounts, type Basis } from "./engine/ledger-lines";
 
 /**
- * General Ledger for a date range (management report, accrual basis).
+ * General Ledger for a date range (management report, accrual or cash basis).
+ *
+ * On the cash basis the calculated adjustment lines of engine/cash-basis.ts
+ * are listed next to the ledger lines, marked "Cash basis:", each linked to
+ * the document it belongs to. They are not ledger entries.
  *
  * Each account shows its opening balance, every journal line with a running
  * balance, and its closing balance. Each line links back to its journal
@@ -53,19 +59,19 @@ export interface GeneralLedgerAccount {
 export interface GeneralLedger {
   from: ISODate;
   to: ISODate;
-  basis: "ACCRUAL";
+  basis: Basis;
   accounts: GeneralLedgerAccount[];
 }
 
 export async function getGeneralLedger(
   actor: Actor,
-  params: { from: ISODate; to: ISODate; accountId?: string | null },
+  params: { from: ISODate; to: ISODate; accountId?: string | null; basis?: Basis },
 ): Promise<GeneralLedger> {
   assertCan(actor, "reports.view");
   parseISODate(params.from, "start date"); // validate; dates go to SQL as ISO text
   parseISODate(params.to, "end date");
   if (params.from > params.to) throw validation("The start date must be on or before the end date.");
-  if (params.accountId && !z.uuid().safeParse(params.accountId).success) throw notFound("Account not found.");
+  if (params.accountId && !isVirtualAccount(params.accountId) && !z.uuid().safeParse(params.accountId).success) throw notFound("Account not found.");
 
   return withCompany(actor.companyId, async (tx) => {
     await assertLedgerIntegrity(tx, actor.companyId, params.to);
@@ -73,17 +79,16 @@ export async function getGeneralLedger(
       where: { id: actor.companyId },
       select: { fiscalYearStartMonth: true },
     });
-    const accounts = await tx.account.findMany({
-      where: { companyId: actor.companyId },
-      include: { accountType: true },
-      orderBy: { code: "asc" },
-    });
+    const basis = params.basis ?? "ACCRUAL";
+    const accounts = await loadReportAccounts(tx, actor.companyId, basis);
+    const adjustments = basis === "CASH" ? await cashAdjustments(tx, actor.companyId) : [];
     if (params.accountId && !accounts.some((a) => a.id === params.accountId)) throw notFound("Account not found.");
     const retained = accounts.find((a) => a.systemRole === "RETAINED_EARNINGS");
     if (!retained) throw new Error("The Retained Earnings system account is missing");
+    const byId = new Map(accounts.map((a) => [a.id, a]));
     const isPL = (id: string) => {
-      const cls = accounts.find((a) => a.id === id)?.accountType.class;
-      return cls === "INCOME" || cls === "EXPENSE";
+      const a = byId.get(id);
+      return a ? isProfitOrLoss(a) : false;
     };
 
     // ── Opening balances at `from` (same roll-forward rule as the Trial Balance) ──
@@ -100,12 +105,17 @@ export async function getGeneralLedger(
       const target = isPL(s.account_id) && !s.in_fy ? retained.id : s.account_id;
       balance.set(target, (balance.get(target) ?? ZERO).plus(amount));
     }
+    for (const adj of adjustments) {
+      if (adj.date >= params.from) continue;
+      const target = isPL(adj.accountId) && adj.date < fyOfFrom ? retained.id : adj.accountId;
+      balance.set(target, (balance.get(target) ?? ZERO).plus(adj.amount));
+    }
     const opening = new Map(balance);
 
     // ── Lines in the range ──
     const raw = await tx.$queryRaw<
       {
-        account_id: string; entry_date: string; entry_id: string; entry_no: number; is_reversal: boolean;
+        account_id: string; entry_date: string; entry_id: string | null; entry_no: number | null; is_reversal: boolean;
         source_id: string; source_type: string; doc_no: string | null; description: string | null; memo: string | null;
         d: string; c: string;
       }[]
@@ -119,6 +129,18 @@ export async function getGeneralLedger(
        WHERE l.company_id = ${actor.companyId}::uuid
          AND l.entry_date >= ${params.from}::date AND l.entry_date <= ${params.to}::date
        ORDER BY l.entry_date, e.entry_no, l.line_no`);
+    if (adjustments.length > 0) {
+      for (const adj of adjustments) {
+        if (adj.date < params.from || adj.date > params.to) continue;
+        raw.push({
+          account_id: adj.accountId, entry_date: adj.date, entry_id: null, entry_no: null, is_reversal: false,
+          source_id: adj.documentId, source_type: adj.documentType, doc_no: adj.docNo, description: adj.description, memo: null,
+          d: adj.amount.isPositive() ? adj.amount.toFixed(4) : "0", c: adj.amount.isNegative() ? adj.amount.abs().toFixed(4) : "0",
+        });
+      }
+      // Stable: ledger lines keep their order; adjustments follow the ledger lines of the same date.
+      raw.sort((a, b) => a.entry_date.localeCompare(b.entry_date));
+    }
 
     // ── Fiscal-year boundaries inside the range (from < boundary <= to) ──
     const boundaries: ISODate[] = [];
@@ -197,7 +219,7 @@ export async function getGeneralLedger(
         accountId: a.id,
         code: a.code,
         name: a.name,
-        accountType: a.accountType.name,
+        accountType: a.typeName,
         opening: open.toFixed(2),
         lines: b?.lines ?? [],
         totalDebit: (b?.debit ?? ZERO).toFixed(2),
@@ -205,6 +227,6 @@ export async function getGeneralLedger(
         closing: (balance.get(a.id) ?? ZERO).toFixed(2),
       });
     }
-    return { from: params.from, to: params.to, basis: "ACCRUAL", accounts: result };
+    return { from: params.from, to: params.to, basis, accounts: result };
   });
 }
