@@ -36,18 +36,22 @@ export interface ReportAccount {
   /** Current vs non-current; null for equity, income and expense accounts. */
   isCurrent: boolean | null;
   expenseNatureCode: string | null;
+  // Statement of Cash Flows (IAS 7)
+  cashflowClass: "OPERATING" | "INVESTING" | "FINANCING" | "CASH_EQUIVALENT";
+  /** From the account's detail type. */
+  cashflowTag: "NONE" | "INTEREST_PAID" | "INTEREST_RECEIVED" | "DIVIDENDS_RECEIVED" | "DIVIDENDS_PAID" | "INCOME_TAX" | "DEPRECIATION_AMORTISATION";
 }
 
 /** The company's accounts; on the cash basis, plus the two report-only "Unapplied" accounts. */
 export async function loadReportAccounts(tx: Tx, companyId: string, basis: Basis = "ACCRUAL"): Promise<ReportAccount[]> {
   const accounts = await tx.account.findMany({
     where: { companyId },
-    include: { accountType: true },
+    include: { accountType: true, detailType: { select: { cashflowTag: true } } },
     orderBy: { code: "asc" },
   });
   const virtual: ReportAccount[] =
     basis === "CASH"
-      ? VIRTUAL_ACCOUNTS.map((v) => ({ ...v, code: "", parentId: null, twoWay: false, systemRole: null, lineItemCode: "", isCurrent: null, expenseNatureCode: null }))
+      ? VIRTUAL_ACCOUNTS.map((v) => ({ ...v, code: "", parentId: null, twoWay: false, systemRole: null, lineItemCode: "", isCurrent: null, expenseNatureCode: null, cashflowClass: "OPERATING" as const, cashflowTag: "NONE" as const }))
       : [];
   return [...accounts.map((a): ReportAccount => ({
     id: a.id,
@@ -63,6 +67,8 @@ export async function loadReportAccounts(tx: Tx, companyId: string, basis: Basis
     lineItemCode: a.lineItemCode,
     isCurrent: a.isCurrent,
     expenseNatureCode: a.expenseNatureCode,
+    cashflowClass: a.cashflowClass,
+    cashflowTag: a.detailType.cashflowTag,
   })), ...virtual];
 }
 

@@ -93,6 +93,17 @@ enum EquityComponent {
   OTHER_RESERVES
 }
 
+/// Cash flows IAS 7 shows on their own line, and non-cash items added back in the indirect method (G5).
+enum CashflowTag {
+  NONE
+  INTEREST_PAID
+  INTEREST_RECEIVED
+  DIVIDENDS_RECEIVED
+  DIVIDENDS_PAID
+  INCOME_TAX
+  DEPRECIATION_AMORTISATION
+}
+
 enum Statement {
   SFP // Statement of Financial Position
   PL // Statement of Profit or Loss
@@ -461,6 +472,8 @@ model DetailType {
   /// Contra accounts carry the opposite normal balance of their type (B).
   defaultIsContra          Boolean       @default(false) @map("default_is_contra")
   defaultExpenseNatureCode String?       @map("default_expense_nature_code")
+  /// Statement of Cash Flows role of accounts of this detail type (configuration, J3).
+  cashflowTag              CashflowTag   @default(NONE) @map("cashflow_tag")
   sortOrder                Int           @map("sort_order")
 
   accountType   AccountType       @relation(fields: [accountTypeCode], references: [code])

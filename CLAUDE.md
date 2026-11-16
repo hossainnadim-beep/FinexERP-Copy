@@ -615,3 +615,26 @@ Available only when the Mushak forms switch is ON.
   to step 5); Statement of Cash Flows is step 4.
 - 16/11/2026, after disk space was cleared: the full Playwright suite passed
   in one run, 49 of 49 flows, with Phase 7 step 3 in place.
+- Phase 7 step 3: COMMITTED on 16/11/2026 (4b37a54), not pushed.
+- Phase 7 step 4 of 7 (Statement of Cash Flows): BUILT on 16/11/2026, not
+  committed, awaiting my check. 382 Vitest tests pass, typecheck clean, and
+  all 50 Playwright flows pass in one run. Built: Statement of Cash Flows
+  (IAS 7), indirect method by default and direct method, with comparatives,
+  a "Show accounts" drill-down to the General Ledger, and interlink checks
+  (three classes = change in cash; closing cash = cash in the ledger and in
+  the Statement of Financial Position; opening = prior closing; profit
+  before tax ties to the Statement of Profit or Loss). A cash flow is found
+  from the journal entries that move cash; each other line of such an entry
+  is classified by its account's cash flow class, with interest and
+  dividends following the company's policy settings and income taxes always
+  operating. Database: migration `20261119100000_phase7_cashflow_tag` adds
+  `detail_types.cashflow_tag` (interest paid / received, dividends received
+  / paid, income tax, depreciation and amortisation); run `npm run db:seed`
+  after migrating. The tag lives on the detail type, not on each account
+  (the plan had both). Known limits: an asset bought on a bill and paid
+  later shows as an operating payment (the cash is explained by Accounts
+  Payable); a journal posted straight to Retained Earnings against an
+  operating account shows as a working capital line. Also fixed: the ledger
+  Playwright flow typed the journal date before the form had loaded, so it
+  sometimes posted on today's date; the date is now typed last and checked.
+  The journal form itself still loses a date typed before it has loaded.

@@ -196,3 +196,33 @@ test("IFRS statements: Financial Position ties, Profit or Loss by function, Chan
   await expect(first.getByTestId("soce-closing")).toContainText("10,80,000.00");
   await expect(page.getByTestId("soce-period-1").getByTestId("soce-opening")).toContainText("10,80,000.00");
 });
+
+test("Statement of Cash Flows: indirect and direct methods tie to the cash in the Statement of Financial Position", async ({ page }) => {
+  await login(page);
+  await page.goto(base);
+  await page.getByRole("link", { name: "Cash Flows" }).click();
+  await page.getByLabel("From", { exact: true }).fill("2025-07-01");
+  await page.getByLabel("To", { exact: true }).fill("2026-06-30");
+  await page.getByLabel("Comparative").selectOption("NONE");
+  await page.getByRole("button", { name: "Run report" }).click();
+
+  await expect(page.getByTestId("report-basis")).toContainText("Indirect method");
+  const cf = page.getByTestId("ifrs-cash-flows");
+  await expect(cf.getByTestId("ifrs-profitBeforeTax")).toContainText("80,000.00");
+  await expect(cf.getByTestId("ifrs-netOperating")).toContainText("80,000.00");
+  await expect(cf.getByTestId("ifrs-FINANCING:SHARE_CAPITAL:in")).toContainText("10,00,000.00");
+  await expect(cf.getByTestId("ifrs-netFinancing")).toContainText("10,00,000.00");
+  await expect(cf.getByTestId("ifrs-closingCash")).toContainText("10,80,000.00"); // = cash in the Statement of Financial Position
+
+  // Direct method: same totals, different operating lines; accounts shown for drill-down.
+  await page.getByLabel("Method").selectOption("DIRECT");
+  await page.getByLabel("Show accounts").check();
+  await page.getByRole("button", { name: "Run report" }).click();
+  await expect(page.getByTestId("report-basis")).toContainText("Direct method");
+  await expect(cf.getByTestId("ifrs-receiptsFromCustomers")).toContainText("3,00,000.00");
+  await expect(cf.getByTestId("ifrs-paymentsToSuppliersAndEmployees")).toContainText("(2,20,000.00)");
+  await expect(cf.getByTestId("ifrs-netOperating")).toContainText("80,000.00");
+  await expect(cf.getByTestId("ifrs-closingCash")).toContainText("10,80,000.00");
+  await cf.getByTestId("cf-account-receiptsFromCustomers-4000").getByRole("link", { name: "Sales" }).click();
+  await expect(page).toHaveURL(/reports\/general-ledger\?from=2025-07-01&to=2026-06-30&account=/);
+});

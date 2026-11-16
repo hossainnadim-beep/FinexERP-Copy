@@ -79,10 +79,12 @@ test("post a journal: live balance check, then the posted entry", async ({ page 
 test("Trial Balance ties, and drills down to the General Ledger and the journal", async ({ page }) => {
   await login(page, owner.email);
   await page.goto(`${base}/journals/new`);
-  await page.getByLabel("Journal date").fill("2026-07-05");
   await page.getByLabel("Memo").fill("July rent");
   await fillLine(page, 1, "6100 Rent", "debit", "30000");
   await fillLine(page, 2, "1100 Bank – Current Account", "credit", "30000");
+  // The date goes in last and is checked: typed before the form has loaded, it is replaced by today's date.
+  await page.getByLabel("Journal date").fill("2026-07-05");
+  await expect(page.getByLabel("Journal date")).toHaveValue("2026-07-05");
   await page.getByRole("button", { name: "Post journal" }).click();
   await expect(page.getByRole("heading", { name: "Journal 2", exact: true })).toBeVisible();
 

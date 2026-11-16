@@ -122,7 +122,33 @@ export interface DetailTypeSeed {
   defaultCashflowClass: CashflowClass;
   defaultIsContra: boolean;
   defaultExpenseNatureCode: string | null;
+  cashflowTag: CashflowTag;
 }
+
+/**
+ * Cash flows that IAS 7 wants shown on their own line, and non-cash items the
+ * indirect method adds back. Where interest and dividends are presented
+ * (operating, investing or financing) is the company's policy setting (G5).
+ */
+export type CashflowTag = "NONE" | "INTEREST_PAID" | "INTEREST_RECEIVED" | "DIVIDENDS_RECEIVED" | "DIVIDENDS_PAID" | "INCOME_TAX" | "DEPRECIATION_AMORTISATION";
+
+/** Detail type → tag. Every other detail type is "NONE". */
+const CASHFLOW_TAGS: Record<string, CashflowTag> = {
+  INTEREST_EXPENSE: "INTEREST_PAID",
+  INTEREST_INCOME: "INTEREST_RECEIVED",
+  DIVIDEND_INCOME: "DIVIDENDS_RECEIVED",
+  OWNERS_DRAWINGS: "DIVIDENDS_PAID",
+  DIVIDENDS_DECLARED: "DIVIDENDS_PAID",
+  DIVIDENDS_PAYABLE: "DIVIDENDS_PAID",
+  INCOME_TAX_EXPENSE: "INCOME_TAX",
+  DEFERRED_TAX_EXPENSE: "INCOME_TAX",
+  CURRENT_TAX_PAYABLE: "INCOME_TAX",
+  ADVANCE_INCOME_TAX: "INCOME_TAX",
+  DEFERRED_TAX_ASSET: "INCOME_TAX",
+  DEFERRED_TAX_LIABILITY: "INCOME_TAX",
+  ACCUMULATED_DEPRECIATION: "DEPRECIATION_AMORTISATION",
+  ACCUMULATED_AMORTISATION: "DEPRECIATION_AMORTISATION",
+};
 
 type Opt = { contra?: boolean; nature?: string };
 const C = true; // current
@@ -146,6 +172,7 @@ function dt(
     defaultCashflowClass: cashflow,
     defaultIsContra: opt.contra ?? false,
     defaultExpenseNatureCode: opt.nature ?? null,
+    cashflowTag: CASHFLOW_TAGS[code] ?? "NONE",
   };
 }
 
