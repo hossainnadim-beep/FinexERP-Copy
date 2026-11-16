@@ -42,6 +42,8 @@ export async function reverseEntry(
       description: l.description,
       customerId: l.customerId,
       vendorId: l.vendorId,
+      classId: l.classId,
+      locationId: l.locationId,
     })),
     closingOverride: args.closingOverride,
     reversesEntryId: original.id,

@@ -9,7 +9,7 @@ import { createCustomer } from "@/modules/sales/customers";
 import { createSalesDocument } from "@/modules/sales/documents";
 import { createItem } from "@/modules/sales/items";
 import { receivePayment } from "@/modules/sales/payments";
-import { getExpensesByVendor, getJournalReport, getSalesByCustomer, getTransactionDetail } from "@/reports/management/lists";
+import { getExpensesByVendor, getJournalReport, getSalesByCustomer, getSalesByProduct, getTransactionDetail } from "@/reports/management/lists";
 import { getProfitAndLoss } from "@/reports/management/profit-and-loss";
 import { accountIds, expectAppError, makeCompany, makeMember } from "../../../tests/helpers/fixtures";
 
@@ -64,6 +64,33 @@ describe("list reports", () => {
     for (const basis of ["ACCRUAL", "CASH"] as const) {
       const pl = await getProfitAndLoss(actor, { ...JULY, basis });
       expect((await getSalesByCustomer(actor, { ...JULY, basis })).total).toBe(pl.income.totals[0]);
+    }
+  });
+
+  it("Sales by Product/Service Summary on both bases", async () => {
+    const accrual = await getSalesByProduct(actor, JULY);
+    expect(accrual.basis).toBe("ACCRUAL");
+    expect(accrual.rows.map((r) => [r.name, r.quantity, r.amount, r.averagePrice])).toEqual([
+      ["Consulting", "2.00", "10000.00", "5000.00"],
+      ["Widget", "22.00", "5500.00", "250.00"],
+    ]);
+    expect(accrual.totalAmount).toBe("15500.00");
+    expect(accrual.totalQuantity).toBe("24.00");
+
+    const cash = await getSalesByProduct(actor, { ...JULY, basis: "CASH" });
+    expect(cash.basis).toBe("CASH");
+    expect(cash.rows.map((r) => [r.name, r.quantity, r.amount, r.averagePrice])).toEqual([
+      ["Consulting", "0.80", "4000.00", "5000.00"],
+      ["Widget", "8.00", "2000.00", "250.00"],
+    ]);
+    expect(cash.totalAmount).toBe("6000.00");
+    expect(cash.totalQuantity).toBe("8.80");
+
+    // Total sales ties exactly with Sales by Customer Summary on both bases
+    for (const basis of ["ACCRUAL", "CASH"] as const) {
+      const byCust = await getSalesByCustomer(actor, { ...JULY, basis });
+      const byProd = await getSalesByProduct(actor, { ...JULY, basis });
+      expect(byProd.totalAmount).toBe(byCust.total);
     }
   });
 

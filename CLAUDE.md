@@ -658,3 +658,34 @@ Available only when the Mushak forms switch is ON.
   is not offered on the IFRS statement pages; the summaries count sales and
   purchase documents only, so income posted by manual journal and unapplied
   cash payments are not in them.
+- Phase 7 step 5b (export, auditor pack and policy notes): BUILT on 17/11/2026.
+  398 Vitest tests pass (9 new tests in export.test.ts and notes.test.ts),
+  typecheck and lint clean. Built: Excel export with `exceljs` for management,
+  list and IFRS reports; PDF export via headless Chromium with Playwright;
+  Auditor Export Pack (`src/reports/export/auditor-pack.ts`) generating a
+  multi-sheet `.xlsx` bundle complying with Companies Act 1994 (L6); free-text
+  accounting policies and statutory notes service (`src/modules/reports/notes.ts`)
+  with new table `report_notes` (migration `20261119120000_phase7_report_notes`);
+  `reports.export` permission added to RBAC; Export buttons on reports and
+  dedicated Auditor Pack page (`/reports/auditor-pack`).
+- Phase 7 step 6 (tracking dimensions, sales by product, financial dashboard,
+  audit log filters): BUILT on 17/11/2026. 409 Vitest tests pass (11 new tests in
+  `tracking.test.ts`, `lists.test.ts`, and `posting.test.ts`), typecheck and lint
+  clean. Built:
+  1. Tracking Dimensions: `Class` (hierarchical with parent, cycle-prevention,
+     depth and full path) and `Location` models added to Prisma schema and
+     migrated (`20261119130000_phase7_tracking_dimensions`) with RLS; services
+     in `src/modules/tracking/classes.ts` and `src/modules/tracking/locations.ts`.
+  2. Journal lines to AR/AP with customer/vendor party picker and class/location
+     tagging; double-entry rule E1 enforced in `postTransaction.ts`; reversals
+     preserve tracking dimensions.
+  3. Sales by Product/Service Summary report (`/reports/sales-by-product`) in
+     `src/reports/management/lists.ts`, calculating product/service quantity,
+     revenue, and average price across both Accrual and Cash basis, matching
+     Sales by Customer and Profit & Loss totals, with Excel/PDF export and
+     report saving.
+  4. Financial Dashboard on `/c/[companyId]` with MTD & YTD performance cards
+     (Income, Expenses, Net Profit), Receivables (open & overdue), Payables
+     (open & overdue), Cash & Bank accounts breakdown, and quick action shortcuts.
+  5. Audit log filters on `/settings/audit-log` by date range (from/to), user,
+     action, and entity type.

@@ -24,6 +24,7 @@
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "decimal.js": "^10.6.0",
+    "exceljs": "^4.4.0",
     "lucide-react": "^1.73.0",
     "next": "16.4.6",
     "pg": "^8.23.1",
@@ -37,6 +38,7 @@
   "devDependencies": {
     "@playwright/test": "^1.65.1",
     "@tailwindcss/turbopack": "4.3.3",
+    "@types/exceljs": "^0.5.3",
     "@types/node": "^26.6.6",
     "@types/pg": "^8.23.1",
     "@types/react": "^19",

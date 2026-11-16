@@ -354,6 +354,9 @@ model Company {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
   savedReports          SavedReport[]
+  reportNotes           ReportNote[]
+  classes               Class[]
+  locations             Location[]
   documents             Document[]
   journalEntries        JournalEntry[]
   journalLines          JournalLine[]
@@ -759,6 +762,8 @@ model Document {
 
   /// Tax pricing of the document: null = no tax applied (VAT off, or no line has a tax code).
   taxPriceMode     TaxPriceMode? @map("tax_price_mode")
+  /// Tracking location (CLAUDE.md / Phase 7 step 6).
+  locationId       String?       @map("location_id") @db.Uuid
   /// VAT and SD included in `total` (display copies; the truth is document_tax_lines).
   taxTotal         Decimal       @default(0) @map("tax_total") @db.Decimal(19, 4)
   sdTotal          Decimal       @default(0) @map("sd_total") @db.Decimal(19, 4)
@@ -776,6 +781,7 @@ model Document {
 
   customer            Customer?            @relation(fields: [companyId, customerId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   vendor              Vendor?              @relation(fields: [companyId, vendorId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  location            Location?            @relation(fields: [companyId, locationId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   terms               PaymentTerm?         @relation(fields: [companyId, termsId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   depositAccount      Account?             @relation("DocumentDepositAccount", fields: [companyId, depositAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   fromAccount         Account?             @relation("DocumentFromAccount", fields: [companyId, fromAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
@@ -867,6 +873,10 @@ model JournalLine {
   customerId String? @map("customer_id") @db.Uuid
   vendorId   String? @map("vendor_id") @db.Uuid
 
+  // Dimension tracking (Phase 7 step 6).
+  classId    String? @map("class_id") @db.Uuid
+  locationId String? @map("location_id") @db.Uuid
+
   description String?
 
   company  Company      @relation(fields: [companyId], references: [id])
@@ -874,6 +884,8 @@ model JournalLine {
   account  Account      @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   customer Customer?    @relation(fields: [companyId, customerId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   vendor   Vendor?      @relation(fields: [companyId, vendorId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  class    Class?       @relation(fields: [companyId, classId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  location Location?    @relation(fields: [companyId, locationId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
 
   @@unique([journalEntryId, lineNo])
   @@index([companyId, accountId, entryDate])
@@ -922,12 +934,17 @@ model DocumentLine {
   taxCodeId    String?  @map("tax_code_id") @db.Uuid
   /// Purchase lines: is the VAT on this line rebatable (L2)?
   taxRebatable Boolean? @map("tax_rebatable")
+  /// Tracking class and location (Phase 7 step 6).
+  classId      String?  @map("class_id") @db.Uuid
+  locationId   String?  @map("location_id") @db.Uuid
 
-  company  Company  @relation(fields: [companyId], references: [id])
-  taxCode  TaxCode? @relation(fields: [companyId, taxCodeId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
-  document Document @relation(fields: [companyId, documentId], references: [companyId, id], onDelete: Cascade, onUpdate: Restrict)
-  item     Item?    @relation(fields: [companyId, itemId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
-  account  Account  @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  company  Company   @relation(fields: [companyId], references: [id])
+  taxCode  TaxCode?  @relation(fields: [companyId, taxCodeId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  document Document  @relation(fields: [companyId, documentId], references: [companyId, id], onDelete: Cascade, onUpdate: Restrict)
+  item     Item?     @relation(fields: [companyId, itemId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  account  Account   @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  class    Class?    @relation(fields: [companyId, classId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  location Location? @relation(fields: [companyId, locationId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
 
   @@unique([documentId, lineNo])
   @@index([companyId, documentId])
@@ -1406,4 +1423,73 @@ model SavedReport {
   @@unique([companyId, createdBy, reportKey, name])
   @@index([companyId, reportKey])
   @@map("saved_reports")
+}
+
+// ───────────────────────────── Report notes (Phase 7 step 5b) ─────────────────────────────
+
+/// Free-text accounting policy notes and general notes printed with the IFRS statements set (Phase 7 step 5b).
+model ReportNote {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String   @map("company_id") @db.Uuid
+  /// Fiscal year end as date
+  fiscalYearEnd DateTime @map("fiscal_year_end") @db.Date
+  /// "ACCOUNTING_POLICIES" or "GENERAL_NOTE"
+  kind          String
+  title         String
+  body          String
+  createdBy     String   @map("created_by") @db.Uuid
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@index([companyId, fiscalYearEnd])
+  @@map("report_notes")
+}
+
+// ───────────────────────────── Dimensions: Classes and Locations (Phase 7 step 6) ─────────────────────────────
+
+/// Classes track subdivisions, cost centres, departments, or revenue lines (CLAUDE.md / Phase 7 step 6).
+model Class {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  name      String
+  parentId  String?  @map("parent_id") @db.Uuid
+  isActive  Boolean  @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  company       Company        @relation(fields: [companyId], references: [id])
+  parent        Class?         @relation("ClassHierarchy", fields: [companyId, parentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  children      Class[]        @relation("ClassHierarchy")
+  documentLines DocumentLine[]
+  journalLines  JournalLine[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, parentId, name])
+  @@index([companyId, name])
+  @@map("classes")
+}
+
+/// Locations track geographic sites, branches, stores, or warehouses (CLAUDE.md / Phase 7 step 6).
+model Location {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  name      String
+  isActive  Boolean  @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  company       Company        @relation(fields: [companyId], references: [id])
+  documents     Document[]
+  documentLines DocumentLine[]
+  journalLines  JournalLine[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, name])
+  @@index([companyId, name])
+  @@map("locations")
 }

@@ -4,6 +4,7 @@ import { PageHeader } from "@/components/page-header";
 import { ReportHeader } from "@/components/report-header";
 import { AccountRows, BasisSelect, CashBasisNote, GroupBlock, HeadingRow, InterlinkPanel, StatementTable, TotalRow } from "@/components/reports/statement";
 import { SaveReport } from "@/components/reports/save-report";
+import { ExportButton } from "@/components/reports/export-button";
 import { can } from "@/lib/rbac";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -77,6 +78,7 @@ export default async function BalanceSheetPage({
           </label>
           <BasisSelect basis={basis} />
           <Button type="submit" variant="outline" size="sm">Run report</Button>
+          <ExportButton companyId={companyId} report="balance-sheet" queryString={new URLSearchParams({ asOf, compare, basis }).toString()} />
         </form>
       </PageHeader>
 

@@ -3,6 +3,7 @@ import { ReportHeader } from "@/components/report-header";
 import { ReportProblems, runReport } from "@/components/reports/ifrs";
 import { DocumentLink, PeriodForm } from "@/components/reports/list";
 import { SaveReport } from "@/components/reports/save-report";
+import { ExportButton } from "@/components/reports/export-button";
 import { CashBasisNote } from "@/components/reports/statement";
 import { fiscalYearStart } from "@/ledger/dates";
 import { formatAmount, formatISODate, todayISO } from "@/lib/format";
@@ -39,6 +40,7 @@ export default async function JournalReportPage({
     <>
       <PageHeader title="Journal">
         <PeriodForm from={from} to={to} basis={basis} />
+        <ExportButton companyId={companyId} report="journal" queryString={new URLSearchParams({ from, to, basis }).toString()} />
       </PageHeader>
       <ReportProblems outcome={outcome} companyId={companyId} numberFormat={company.numberFormat} dateFormat={company.dateFormat} report="The Journal" money={money} />
       {report ? (

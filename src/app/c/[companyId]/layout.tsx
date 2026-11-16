@@ -69,11 +69,13 @@ export default async function CompanyLayout({
           <NavLink href={`${base}/reports/journal`}>Journal</NavLink>
           <NavLink href={`${base}/reports/transaction-detail`}>Transaction detail</NavLink>
           <NavLink href={`${base}/reports/sales-by-customer`}>Sales by customer</NavLink>
+          <NavLink href={`${base}/reports/sales-by-product`}>Sales by product</NavLink>
           <NavLink href={`${base}/reports/expenses-by-vendor`}>Expenses by vendor</NavLink>
           <NavLink href={`${base}/reports/ar-ageing`}>A/R ageing</NavLink>
           <NavLink href={`${base}/reports/customer-balances`}>Customer balances</NavLink>
           <NavLink href={`${base}/reports/ap-ageing`}>A/P ageing</NavLink>
           <NavLink href={`${base}/reports/vendor-balances`}>Vendor balances</NavLink>
+          <NavLink href={`${base}/reports/auditor-pack`}>Auditor pack</NavLink>
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">IFRS statements</div>
           <NavLink href={`${base}/reports/ifrs/financial-position`}>Financial Position</NavLink>
           <NavLink href={`${base}/reports/ifrs/profit-or-loss`}>Profit or Loss and OCI</NavLink>

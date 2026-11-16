@@ -388,3 +388,96 @@ describe("multi-currency postings (engine level; screens arrive in Phase 8)", ()
     );
   });
 });
+
+describe("party and tracking dimension validation on journal lines (Phase 7 Step 6)", () => {
+  it("enforces party rules on control accounts and attaches tracking dimensions", async () => {
+    const c = await makeCompany();
+    const acc = await accountIds(c.company.id);
+
+    // Create a customer, vendor, class, and location
+    const customer = await ownerDb.customer.create({
+      data: { companyId: c.company.id, name: "Acme Corp" },
+    });
+    const vendor = await ownerDb.vendor.create({
+      data: { companyId: c.company.id, name: "Global Supplies" },
+    });
+    const cls = await ownerDb.class.create({
+      data: { companyId: c.company.id, name: "North Region" },
+    });
+    const loc = await ownerDb.location.create({
+      data: { companyId: c.company.id, name: "Central Hub" },
+    });
+
+    // AR line without customer must fail
+    await expectAppError(
+      createJournal(c.actor, {
+        date: "2026-07-20",
+        lines: [
+          { accountId: acc["1200"], debit: "500.00" },
+          { accountId: acc["4000"], credit: "500.00" },
+        ],
+      }),
+      "VALIDATION",
+      "Accounts Receivable must name a customer",
+    );
+
+    // AP line without vendor must fail
+    await expectAppError(
+      createJournal(c.actor, {
+        date: "2026-07-20",
+        lines: [
+          { accountId: acc["6100"], debit: "300.00" },
+          { accountId: acc["2000"], credit: "300.00" },
+        ],
+      }),
+      "VALIDATION",
+      "Accounts Payable must name a vendor",
+    );
+
+    // Posting with customer, vendor, classId, and locationId succeeds
+    const j = await createJournal(c.actor, {
+      date: "2026-07-20",
+      lines: [
+        { accountId: acc["1200"], debit: "1500.00", customerId: customer.id, classId: cls.id, locationId: loc.id },
+        { accountId: acc["4000"], credit: "1500.00", classId: cls.id, locationId: loc.id },
+      ],
+    });
+
+    const lines = await ownerDb.journalLine.findMany({
+      where: { journalEntryId: j.entryId },
+      orderBy: { lineNo: "asc" },
+    });
+
+    expect(lines[0].customerId).toBe(customer.id);
+    expect(lines[0].classId).toBe(cls.id);
+    expect(lines[0].locationId).toBe(loc.id);
+
+    // Reversing the entry preserves tracking dimensions
+    const reversal = await withCompany(c.company.id, (tx) =>
+      reverseEntry(tx, { actor: c.actor, entryId: j.entryId }),
+    );
+    const revLines = await ownerDb.journalLine.findMany({
+      where: { journalEntryId: reversal.id },
+      orderBy: { lineNo: "asc" },
+    });
+    expect(revLines[0].customerId).toBe(customer.id);
+    expect(revLines[0].classId).toBe(cls.id);
+    expect(revLines[0].locationId).toBe(loc.id);
+
+    // Posting AP with vendor succeeds
+    const j2 = await createJournal(c.actor, {
+      date: "2026-07-20",
+      lines: [
+        { accountId: acc["6100"], debit: "300.00", classId: cls.id, locationId: loc.id },
+        { accountId: acc["2000"], credit: "300.00", vendorId: vendor.id, classId: cls.id, locationId: loc.id },
+      ],
+    });
+    const lines2 = await ownerDb.journalLine.findMany({
+      where: { journalEntryId: j2.entryId },
+      orderBy: { lineNo: "asc" },
+    });
+    expect(lines2[1].vendorId).toBe(vendor.id);
+    expect(lines2[1].classId).toBe(cls.id);
+    expect(lines2[1].locationId).toBe(loc.id);
+  });
+});

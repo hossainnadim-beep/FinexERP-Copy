@@ -18,6 +18,7 @@ export const SAVEABLE_REPORTS = {
   journal: "Journal",
   "transaction-detail": "Transaction Detail by Account",
   "sales-by-customer": "Sales by Customer Summary",
+  "sales-by-product": "Sales by Product/Service Summary",
   "expenses-by-vendor": "Expenses by Vendor Summary",
 } as const;
 export type ReportKey = keyof typeof SAVEABLE_REPORTS;

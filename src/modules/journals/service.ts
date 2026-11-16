@@ -26,6 +26,8 @@ const lineSchema = z.object({
   description: z.string().trim().max(500).optional(),
   customerId: z.uuid().nullish(),
   vendorId: z.uuid().nullish(),
+  classId: z.uuid().nullish(),
+  locationId: z.uuid().nullish(),
 });
 
 const journalSchema = z.object({
@@ -46,6 +48,8 @@ function toPostingLines(lines: z.output<typeof lineSchema>[]): PostingLine[] {
     description: l.description || null,
     customerId: l.customerId ?? null,
     vendorId: l.vendorId ?? null,
+    classId: l.classId ?? null,
+    locationId: l.locationId ?? null,
   }));
 }
 
@@ -274,6 +278,8 @@ export async function getJournal(actor: Actor, documentId: string) {
         description: l.description ?? "",
         customerId: l.customerId,
         vendorId: l.vendorId,
+        classId: l.classId,
+        locationId: l.locationId,
       })),
       entries: entries.map((e) => ({
         id: e.id,

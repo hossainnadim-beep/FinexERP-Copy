@@ -15,18 +15,34 @@ export interface JournalLineValue {
   description: string;
   customerId?: string | null;
   vendorId?: string | null;
+  classId?: string | null;
+  locationId?: string | null;
 }
 
 interface Row extends JournalLineValue {
   key: number;
 }
 
-const blank = (key: number): Row => ({ key, accountId: "", debit: "", credit: "", description: "" });
+const blank = (key: number): Row => ({
+  key,
+  accountId: "",
+  debit: "",
+  credit: "",
+  description: "",
+  customerId: null,
+  vendorId: null,
+  classId: null,
+  locationId: null,
+});
 
 export function JournalForm({
   companyId,
   documentId,
   accounts,
+  customers = [],
+  vendors = [],
+  classes = [],
+  locations = [],
   initial,
   closingDate,
   numberFormat,
@@ -36,9 +52,12 @@ export function JournalForm({
 }: {
   companyId: string;
   documentId: string | null;
-  accounts: { id: string; code: string; name: string; typeName: string }[];
+  accounts: { id: string; code: string; name: string; typeName: string; accountTypeCode?: string }[];
+  customers?: { id: string; name: string }[];
+  vendors?: { id: string; name: string }[];
+  classes?: { id: string; name: string }[];
+  locations?: { id: string; name: string }[];
   initial: { date: string; docNo: string; memo: string; lines: JournalLineValue[] };
-  /** ISO closing date, or null when the books are open. */
   closingDate: string | null;
   numberFormat: NumberFormat;
   currency: string;
@@ -86,13 +105,23 @@ export function JournalForm({
   // Rows the user left completely empty are not sent.
   const payload = rows
     .filter((r) => r.accountId || r.debit.trim() || r.credit.trim() || r.description.trim())
-    .map(({ accountId, debit, credit, description, customerId, vendorId }) => ({
-      accountId, debit, credit, description, customerId: customerId ?? null, vendorId: vendorId ?? null,
+    .map(({ accountId, debit, credit, description, customerId, vendorId, classId, locationId }) => ({
+      accountId,
+      debit,
+      credit,
+      description,
+      customerId: customerId || null,
+      vendorId: vendorId || null,
+      classId: classId || null,
+      locationId: locationId || null,
     }));
 
   // The override is asked for when the date (or, on an edit, the original date) is in the closed period.
   const inClosedPeriod = !!closingDate && (date <= closingDate || (!!documentId && initial.date <= closingDate));
   const needsOverride = inClosedPeriod || state.code === "CLOSED_PERIOD";
+
+  const hasClasses = classes.length > 0;
+  const hasLocations = locations.length > 0;
 
   return (
     <form action={saveAction} className="grid gap-4">
@@ -116,7 +145,10 @@ export function JournalForm({
             <thead>
               <tr className="border-b text-left text-xs text-muted-foreground">
                 <th className="w-8 px-2 py-2">#</th>
-                <th className="min-w-64 px-2 py-2">Account</th>
+                <th className="min-w-56 px-2 py-2">Account</th>
+                <th className="min-w-44 px-2 py-2">Party (Customer/Vendor)</th>
+                {hasClasses && <th className="min-w-36 px-2 py-2">Class</th>}
+                {hasLocations && <th className="min-w-36 px-2 py-2">Location</th>}
                 <th className="w-36 px-2 py-2 text-right">Debit ({currency})</th>
                 <th className="w-36 px-2 py-2 text-right">Credit ({currency})</th>
                 <th className="min-w-48 px-2 py-2">Description</th>
@@ -124,40 +156,131 @@ export function JournalForm({
               </tr>
             </thead>
             <tbody>
-              {rows.map((r, i) => (
-                <tr key={r.key} className="border-b last:border-0" data-testid={`line-${i + 1}`}>
-                  <td className="px-2 py-1.5 text-xs text-muted-foreground">{i + 1}</td>
-                  <td className="px-2 py-1.5">
-                    <NativeSelect aria-label={`Line ${i + 1} account`} value={r.accountId} onChange={(e) => update(r.key, { accountId: e.target.value })}>
-                      <option value="">Choose an account…</option>
-                      {accounts.map((a) => (
-                        <option key={a.id} value={a.id}>{a.code} {a.name}</option>
-                      ))}
-                    </NativeSelect>
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <Input aria-label={`Line ${i + 1} debit`} inputMode="decimal" className="text-right tabular-nums" value={r.debit}
-                      onChange={(e) => update(r.key, { debit: e.target.value, ...(e.target.value ? { credit: "" } : {}) })} />
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <Input aria-label={`Line ${i + 1} credit`} inputMode="decimal" className="text-right tabular-nums" value={r.credit}
-                      onChange={(e) => update(r.key, { credit: e.target.value, ...(e.target.value ? { debit: "" } : {}) })} />
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <Input aria-label={`Line ${i + 1} description`} value={r.description} onChange={(e) => update(r.key, { description: e.target.value })} maxLength={500} />
-                  </td>
-                  <td className="px-1 py-1.5">
-                    {!readOnly && rows.length > 2 ? (
-                      <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove line ${i + 1}`} onClick={() => removeRow(r.key)}>×</Button>
-                    ) : null}
-                  </td>
-                </tr>
-              ))}
+              {rows.map((r, i) => {
+                const acct = accounts.find((a) => a.id === r.accountId);
+                const isAR = acct?.accountTypeCode === "ACCOUNTS_RECEIVABLE" || acct?.code === "1200";
+                const isAP = acct?.accountTypeCode === "ACCOUNTS_PAYABLE" || acct?.code === "2000";
+                return (
+                  <tr key={r.key} className="border-b last:border-0" data-testid={`line-${i + 1}`}>
+                    <td className="px-2 py-1.5 text-xs text-muted-foreground">{i + 1}</td>
+                    <td className="px-2 py-1.5">
+                      <NativeSelect
+                        aria-label={`Line ${i + 1} account`}
+                        value={r.accountId}
+                        onChange={(e) => {
+                          const newId = e.target.value;
+                          const nextAcct = accounts.find((a) => a.id === newId);
+                          const nextAR = nextAcct?.accountTypeCode === "ACCOUNTS_RECEIVABLE" || nextAcct?.code === "1200";
+                          const nextAP = nextAcct?.accountTypeCode === "ACCOUNTS_PAYABLE" || nextAcct?.code === "2000";
+                          update(r.key, {
+                            accountId: newId,
+                            customerId: nextAR ? r.customerId : null,
+                            vendorId: nextAP ? r.vendorId : null,
+                          });
+                        }}
+                      >
+                        <option value="">Choose an account…</option>
+                        {accounts.map((a) => (
+                          <option key={a.id} value={a.id}>{a.code} {a.name}</option>
+                        ))}
+                      </NativeSelect>
+                    </td>
+                    <td className="px-2 py-1.5">
+                      {isAR ? (
+                        <NativeSelect
+                          aria-label={`Line ${i + 1} customer`}
+                          value={r.customerId ?? ""}
+                          onChange={(e) => update(r.key, { customerId: e.target.value || null, vendorId: null })}
+                          required
+                        >
+                          <option value="">Choose customer…</option>
+                          {customers.map((c) => (
+                            <option key={c.id} value={c.id}>{c.name}</option>
+                          ))}
+                        </NativeSelect>
+                      ) : isAP ? (
+                        <NativeSelect
+                          aria-label={`Line ${i + 1} vendor`}
+                          value={r.vendorId ?? ""}
+                          onChange={(e) => update(r.key, { vendorId: e.target.value || null, customerId: null })}
+                          required
+                        >
+                          <option value="">Choose vendor…</option>
+                          {vendors.map((v) => (
+                            <option key={v.id} value={v.id}>{v.name}</option>
+                          ))}
+                        </NativeSelect>
+                      ) : (
+                        <span className="text-xs text-muted-foreground px-2">—</span>
+                      )}
+                    </td>
+                    {hasClasses && (
+                      <td className="px-2 py-1.5">
+                        <NativeSelect
+                          aria-label={`Line ${i + 1} class`}
+                          value={r.classId ?? ""}
+                          onChange={(e) => update(r.key, { classId: e.target.value || null })}
+                        >
+                          <option value="">None</option>
+                          {classes.map((c) => (
+                            <option key={c.id} value={c.id}>{c.name}</option>
+                          ))}
+                        </NativeSelect>
+                      </td>
+                    )}
+                    {hasLocations && (
+                      <td className="px-2 py-1.5">
+                        <NativeSelect
+                          aria-label={`Line ${i + 1} location`}
+                          value={r.locationId ?? ""}
+                          onChange={(e) => update(r.key, { locationId: e.target.value || null })}
+                        >
+                          <option value="">None</option>
+                          {locations.map((l) => (
+                            <option key={l.id} value={l.id}>{l.name}</option>
+                          ))}
+                        </NativeSelect>
+                      </td>
+                    )}
+                    <td className="px-2 py-1.5">
+                      <Input
+                        aria-label={`Line ${i + 1} debit`}
+                        inputMode="decimal"
+                        className="text-right tabular-nums"
+                        value={r.debit}
+                        onChange={(e) => update(r.key, { debit: e.target.value, ...(e.target.value ? { credit: "" } : {}) })}
+                      />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input
+                        aria-label={`Line ${i + 1} credit`}
+                        inputMode="decimal"
+                        className="text-right tabular-nums"
+                        value={r.credit}
+                        onChange={(e) => update(r.key, { credit: e.target.value, ...(e.target.value ? { debit: "" } : {}) })}
+                      />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input
+                        aria-label={`Line ${i + 1} description`}
+                        value={r.description}
+                        onChange={(e) => update(r.key, { description: e.target.value })}
+                        maxLength={500}
+                      />
+                    </td>
+                    <td className="px-1 py-1.5">
+                      {!readOnly && rows.length > 2 ? (
+                        <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove line ${i + 1}`} onClick={() => removeRow(r.key)}>×</Button>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
             <tfoot>
               <tr className="border-t bg-muted/40 font-medium">
                 <td />
-                <td className="px-2 py-2">
+                <td colSpan={2 + (hasClasses ? 1 : 0) + (hasLocations ? 1 : 0)} className="px-2 py-2">
                   {!readOnly ? <Button type="button" variant="outline" size="sm" onClick={addRow}>Add line</Button> : null}
                 </td>
                 <td className="px-4 py-2 text-right tabular-nums" data-testid="total-debit">{show(totalDebit)}</td>
@@ -178,7 +301,7 @@ export function JournalForm({
           </table>
         </div>
         <p className="text-xs text-muted-foreground">
-          Accounts Receivable and Accounts Payable are not listed: a journal line to them must name a customer or vendor, which arrive with Sales and Purchases.
+          When an Accounts Receivable or Accounts Payable account is selected, choosing a customer or vendor is required to preserve sub-ledger tie.
         </p>
 
         {needsOverride && !readOnly ? (

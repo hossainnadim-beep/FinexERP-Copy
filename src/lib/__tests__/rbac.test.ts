@@ -22,6 +22,7 @@ describe("role permissions", () => {
       "journals.manage": ["ADMIN", "ACCOUNTANT"],
       "reports.view": ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"],
       "reports.manage": ["ADMIN", "ACCOUNTANT"],
+      "reports.export": ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"],
       "closing.manage": ["ADMIN"],
       "closing.override": ["ADMIN"],
       "integrity.view": ["ADMIN", "ACCOUNTANT"],

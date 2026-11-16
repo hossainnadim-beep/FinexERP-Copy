@@ -7,12 +7,12 @@ import { seedReferenceData } from "../../prisma/seed/index";
 async function main() {
   const ownerUrl = process.env.TEST_MIGRATE_DATABASE_URL;
   if (!ownerUrl) throw new Error("TEST_MIGRATE_DATABASE_URL is not set (run scripts/db-setup.sh)");
-  if (!/finexerp_test(\?|$)/.test(ownerUrl)) throw new Error("Refusing to reset: not the finexerp_test database");
+  if (!/finexerp(_copy)?_test(\?|$)/.test(ownerUrl)) throw new Error("Refusing to reset: not the finexerp_test database");
   const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: ownerUrl }) });
   try {
     // TRUNCATE is used (as owner) because audit_log rejects row deletes by design.
     await db.$executeRawUnsafe(
-      `TRUNCATE "saved_reports", "applications", "document_lines", "items", "payment_terms", "journal_lines", "journal_entries", "closing_overrides", "documents", "sequences",
+      `TRUNCATE "classes", "locations", "report_notes", "saved_reports", "applications", "document_lines", "items", "payment_terms", "journal_lines", "journal_entries", "closing_overrides", "documents", "sequences",
                 "customers", "vendors", "audit_log", "accounts", "company_features", "memberships", "companies",
                 "org_memberships", "organizations", "sessions", "users" CASCADE`,
     );

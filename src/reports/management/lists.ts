@@ -236,3 +236,140 @@ export async function getExpensesByVendor(actor: Actor, params: { from: ISODate;
   const s = summarise(lines, byId, (l, a) => PURCHASE_TYPES.includes(l.documentType) && a.accountClass === "EXPENSE", (l) => l.documentVendorId, 1, "No vendor");
   return { from: params.from, to: params.to, basis, ...s };
 }
+
+// ───────────────────── Sales by Product/Service Summary ─────────────────────
+
+export interface ProductSummaryRow {
+  itemId: string | null;
+  name: string;
+  sku: string | null;
+  type: string;
+  quantity: string;
+  amount: string;
+  averagePrice: string;
+}
+
+export interface ProductSummary {
+  from: ISODate;
+  to: ISODate;
+  basis: Basis;
+  rows: ProductSummaryRow[];
+  totalQuantity: string;
+  totalAmount: string;
+}
+
+/**
+ * Sales by Product/Service Summary: income from invoices, sales receipts and credit
+ * notes, broken down per product or service sold. On cash basis, amounts and quantities
+ * are recognized proportionally to the cash applied to each sales document.
+ */
+export async function getSalesByProduct(actor: Actor, params: { from: ISODate; to: ISODate; basis?: Basis }): Promise<ProductSummary> {
+  const { basis, byId, lines } = await load(actor, params);
+
+  // 1. Collect income recognized per sales document in the period
+  const docIncome = new Map<string, Decimal>();
+  for (const l of lines) {
+    const a = byId.get(l.accountId);
+    if (!a || !SALES_TYPES.includes(l.documentType) || a.accountClass !== "INCOME") continue;
+    const recognized = docIncome.get(l.documentId) ?? ZERO;
+    docIncome.set(l.documentId, recognized.plus(l.amount.negated()));
+  }
+
+  if (docIncome.size === 0) {
+    return {
+      from: params.from,
+      to: params.to,
+      basis,
+      rows: [],
+      totalQuantity: "0.00",
+      totalAmount: "0.00",
+    };
+  }
+
+  // 2. Fetch document lines for all involved sales documents
+  const docLines = await withCompany(actor.companyId, (tx) =>
+    tx.documentLine.findMany({
+      where: {
+        companyId: actor.companyId,
+        documentId: { in: [...docIncome.keys()] },
+      },
+      include: {
+        item: true,
+        document: { select: { id: true, type: true } },
+      },
+    }),
+  );
+
+  // 3. Compute total line amount per document to determine line weight
+  const docLineSums = new Map<string, Decimal>();
+  for (const dl of docLines) {
+    const s = docLineSums.get(dl.documentId) ?? ZERO;
+    docLineSums.set(dl.documentId, s.plus(dl.amount));
+  }
+
+  // 4. Group by item
+  const itemMap = new Map<
+    string,
+    {
+      itemId: string | null;
+      name: string;
+      sku: string | null;
+      type: string;
+      quantity: Decimal;
+      amount: Decimal;
+    }
+  >();
+
+  for (const dl of docLines) {
+    const totalRecognized = docIncome.get(dl.documentId) ?? ZERO;
+    const docSum = docLineSums.get(dl.documentId) ?? ZERO;
+    const ratio = docSum.isZero() ? new Decimal(1) : totalRecognized.dividedBy(docSum);
+
+    const lineQty = dl.quantity.times(ratio);
+    const lineAmt = dl.amount.times(ratio);
+
+    const key = dl.itemId ?? `no-item-${dl.description ?? "uncategorized"}`;
+    const existing = itemMap.get(key) ?? {
+      itemId: dl.itemId,
+      name: dl.item?.name ?? (dl.description || "Uncategorized item"),
+      sku: dl.item?.sku ?? null,
+      type: dl.item?.type === "NON_INVENTORY" ? "Product" : dl.item?.type === "SERVICE" ? "Service" : "Product",
+      quantity: ZERO,
+      amount: ZERO,
+    };
+
+    existing.quantity = existing.quantity.plus(lineQty);
+    existing.amount = existing.amount.plus(lineAmt);
+    itemMap.set(key, existing);
+  }
+
+  let totalQty = ZERO;
+  let totalAmt = ZERO;
+
+  const rows: ProductSummaryRow[] = [...itemMap.values()]
+    .filter((r) => !r.amount.isZero() || !r.quantity.isZero())
+    .map((r) => {
+      totalQty = totalQty.plus(r.quantity);
+      totalAmt = totalAmt.plus(r.amount);
+      const avg = r.quantity.isZero() ? ZERO : r.amount.dividedBy(r.quantity);
+      return {
+        itemId: r.itemId,
+        name: r.name,
+        sku: r.sku,
+        type: r.type,
+        quantity: r.quantity.toFixed(2),
+        amount: r.amount.toFixed(2),
+        averagePrice: avg.toFixed(2),
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  return {
+    from: params.from,
+    to: params.to,
+    basis,
+    rows,
+    totalQuantity: totalQty.toFixed(2),
+    totalAmount: totalAmt.toFixed(2),
+  };
+}

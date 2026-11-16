@@ -26,14 +26,14 @@ export default async function JournalPage({
     if (e instanceof AppError && e.code === "NOT_FOUND") notFound();
     throw e;
   });
-  const { company, accounts, closingDate } = await loadJournalFormData(actor);
+  const { company, accounts, closingDate, customers, vendors, classes, locations } = await loadJournalFormData(actor);
   const isVoid = journal.status === "VOID";
   // Keep accounts used by this journal selectable even if they are now inactive or AR/AP.
   const options = [...accounts];
   for (const l of journal.lines) {
     if (!options.some((a) => a.id === l.accountId)) {
       const [code, ...name] = l.account.split(" ");
-      options.push({ id: l.accountId, code, name: name.join(" "), typeName: "" });
+      options.push({ id: l.accountId, code, name: name.join(" "), typeName: "", accountTypeCode: "" });
     }
   }
   const money = (v: string) => (v === "0.00" ? "" : formatAmount(v, company.numberFormat));
@@ -51,6 +51,10 @@ export default async function JournalPage({
         companyId={companyId}
         documentId={journal.id}
         accounts={options}
+        customers={customers}
+        vendors={vendors}
+        classes={classes}
+        locations={locations}
         initial={{ date: journal.date, docNo: journal.docNo, memo: journal.memo ?? "", lines: journal.lines }}
         closingDate={closingDate}
         numberFormat={company.numberFormat}

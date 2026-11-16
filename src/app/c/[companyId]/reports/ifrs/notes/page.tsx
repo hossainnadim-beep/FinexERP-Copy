@@ -7,7 +7,10 @@ import { Input } from "@/components/ui/input";
 import { fiscalYearStart } from "@/ledger/dates";
 import { formatAmount, formatISODate, todayISO } from "@/lib/format";
 import { requireActor, requirePagePermission } from "@/lib/session";
+import { can } from "@/lib/rbac";
 import { getCompany } from "@/modules/companies/service";
+import { getReportNotes } from "@/modules/reports/notes";
+import { NotesSection } from "@/components/reports/notes-section";
 import { type Compare } from "@/reports/engine/periods";
 import type { StatementRow } from "@/reports/engine/presentation";
 import { getFinancialPosition } from "@/reports/ifrs/financial-position";
@@ -30,6 +33,9 @@ export default async function IfrsNotesPage({
   const to = sp.to || todayISO();
   const from = sp.from || fiscalYearStart(to, company.fiscalYearStartMonth);
   const compare: Compare = sp.compare === "NONE" || sp.compare === "PRIOR_PERIOD" ? sp.compare : "PRIOR_YEAR";
+
+  const notes = await getReportNotes(actor, to);
+  const canManage = can(actor.role, "reports.manage");
 
   const outcome = await runReport(async () => ({
     pl: await getIfrsProfitOrLoss(actor, { from, to, compare }),
@@ -88,6 +94,7 @@ export default async function IfrsNotesPage({
       <ReportProblems outcome={outcome} companyId={companyId} numberFormat={company.numberFormat} dateFormat={company.dateFormat} report="The notes" money={plain} />
       {data ? (
         <div className="grid max-w-4xl gap-6">
+          <NotesSection companyId={companyId} fiscalYearEnd={to} notes={notes} canManage={canManage} />
           <div className="rounded-lg border bg-card p-5">
             <ReportHeader company={company.name} title="Expenses by nature" period={`For the period ${date(from)} to ${date(to)}`} basis={IFRS_BASIS} />
             <IfrsTable testId="note-expenses-by-nature" columns={plColumns}>

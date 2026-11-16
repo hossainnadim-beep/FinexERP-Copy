@@ -40,6 +40,8 @@ export interface PostingLine {
   description?: string | null;
   customerId?: string | null;
   vendorId?: string | null;
+  classId?: string | null;
+  locationId?: string | null;
 }
 
 export interface ClosingOverrideInput {
@@ -71,6 +73,8 @@ interface ComputedLine {
   description: string | null;
   customerId: string | null;
   vendorId: string | null;
+  classId: string | null;
+  locationId: string | null;
 }
 
 interface EntryToWrite {
@@ -184,6 +188,8 @@ export async function writeEntry(tx: Tx, e: EntryToWrite) {
       entryDate,
       customerId: l.customerId,
       vendorId: l.vendorId,
+      classId: l.classId,
+      locationId: l.locationId,
       description: l.description,
     })),
   });
@@ -217,14 +223,24 @@ export async function postTransaction(tx: Tx, input: PostingInput) {
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const customerIds = [...new Set(input.lines.map((l) => l.customerId).filter((x): x is string => !!x))];
   const vendorIds = [...new Set(input.lines.map((l) => l.vendorId).filter((x): x is string => !!x))];
+  const classIds = [...new Set(input.lines.map((l) => l.classId).filter((x): x is string => !!x))];
+  const locationIds = [...new Set(input.lines.map((l) => l.locationId).filter((x): x is string => !!x))];
   const customers = customerIds.length
     ? await tx.customer.findMany({ where: { companyId: actor.companyId, id: { in: customerIds } }, select: { id: true } })
     : [];
   const vendors = vendorIds.length
     ? await tx.vendor.findMany({ where: { companyId: actor.companyId, id: { in: vendorIds } }, select: { id: true } })
     : [];
+  const classes = classIds.length
+    ? await tx.class.findMany({ where: { companyId: actor.companyId, id: { in: classIds } }, select: { id: true, isActive: true } })
+    : [];
+  const locations = locationIds.length
+    ? await tx.location.findMany({ where: { companyId: actor.companyId, id: { in: locationIds } }, select: { id: true, isActive: true } })
+    : [];
   const knownCustomers = new Set(customers.map((c) => c.id));
   const knownVendors = new Set(vendors.map((v) => v.id));
+  const knownClasses = new Map(classes.map((c) => [c.id, c]));
+  const knownLocations = new Map(locations.map((l) => [l.id, l]));
 
   // ── Lines ──
   const lines: ComputedLine[] = [];
@@ -250,6 +266,10 @@ export async function postTransaction(tx: Tx, input: PostingInput) {
     if (l.customerId && l.vendorId) throw validation(`${n}: a line can name a customer or a vendor, not both.`);
     if (l.customerId && !knownCustomers.has(l.customerId)) throw validation(`${n}: customer not found in this company.`);
     if (l.vendorId && !knownVendors.has(l.vendorId)) throw validation(`${n}: vendor not found in this company.`);
+    if (l.classId && !knownClasses.has(l.classId)) throw validation(`${n}: class not found in this company.`);
+    if (l.classId && !knownClasses.get(l.classId)!.isActive) throw validation(`${n}: class is inactive.`);
+    if (l.locationId && !knownLocations.has(l.locationId)) throw validation(`${n}: location not found in this company.`);
+    if (l.locationId && !knownLocations.get(l.locationId)!.isActive) throw validation(`${n}: location is inactive.`);
     if (account.accountTypeCode === "ACCOUNTS_RECEIVABLE" && !l.customerId) {
       throw validation(`${n}: a line to Accounts Receivable must name a customer.`);
     }
@@ -268,6 +288,8 @@ export async function postTransaction(tx: Tx, input: PostingInput) {
       description: l.description?.trim() || null,
       customerId: l.customerId ?? null,
       vendorId: l.vendorId ?? null,
+      classId: l.classId ?? null,
+      locationId: l.locationId ?? null,
     });
   }
 
@@ -305,6 +327,8 @@ export async function postTransaction(tx: Tx, input: PostingInput) {
       description: "Currency conversion rounding difference",
       customerId: null,
       vendorId: null,
+      classId: null,
+      locationId: null,
     });
   }
 

@@ -4,6 +4,7 @@ import { PageHeader } from "@/components/page-header";
 import { ReportHeader } from "@/components/report-header";
 import { BasisSelect, CashBasisNote, GroupBlock, InterlinkPanel, StatementTable, TotalRow } from "@/components/reports/statement";
 import { SaveReport } from "@/components/reports/save-report";
+import { ExportButton } from "@/components/reports/export-button";
 import { can } from "@/lib/rbac";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -79,6 +80,7 @@ export default async function ProfitAndLossPage({
           </label>
           <BasisSelect basis={basis} />
           <Button type="submit" variant="outline" size="sm">Run report</Button>
+          <ExportButton companyId={companyId} report="profit-and-loss" queryString={new URLSearchParams({ from, to, compare, basis }).toString()} />
         </form>
       </PageHeader>
 
