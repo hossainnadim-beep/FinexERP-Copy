@@ -532,3 +532,32 @@ Available only when the Mushak forms switch is ON.
   nothing changed for any existing flow. Not built: AT at import (its base
   amount is still undefined, question below), cash-basis assertions for tax
   lines (Phase 7), VDS/TDS (step 3), settlement and challans (step 4), Mushak (step 5).
+- Phase 6 (Tax) step 3 of 5: WORK IN PROGRESS, committed as WIP on
+  16/11/2026 (81d6373), not pushed. VDS/TDS withholding and certificates.
+  338 Vitest tests passed at that commit, but the typecheck fails in
+  `vendors/new/page.tsx` and `vendors/[vendorId]/page.tsx` (three new vendor
+  form fields are not passed) and Playwright was not run. Steps 4–5 not started.
+- Phase 7 (Reports): plan APPROVED 16/11/2026 (`docs/phase-7-plan.md`), to be
+  built before the rest of Phase 6. Seven steps: (1) engine + accrual P&L and
+  Balance Sheet, (2) cash basis and toggle, (3) IFRS statements, (4) cash
+  flows, (5) saved reports and Excel/PDF, (6) dashboard, audit log filters,
+  class/location, journal lines to AR/AP, (7) Budget vs Actuals.
+  Decisions I delegated (section 0 of the plan), NOT yet checked against a
+  real QBO company: on the cash basis VAT/SD follow the paid proportion; a
+  credit note takes effect when applied or refunded; payments released by a
+  void show as Unapplied Cash Payment Income; OCI rolls into its own reserves
+  at year end; budget variance = actual − budget; Excel via `exceljs`, PDF by
+  headless Chromium. Still open: discounts, write-offs/ECL, retainers
+  (not built), inventory and FX on the cash basis (Phase 8).
+- Phase 7 step 1 of 7: BUILT on 16/11/2026, not committed, awaiting my check.
+  351 Vitest tests pass; the new reports flow (3) and the ledger flow (7)
+  pass in Playwright; the full Playwright suite was not rerun. Built: report
+  engine (`src/reports/engine/`: one ledger query with a basis parameter,
+  year-end roll-forward, comparative periods, interlink checks that block a
+  statement that does not tie), Profit and Loss and Balance Sheet in QBO
+  layout (accrual) with previous period / previous year column, abnormal
+  balance flags and drill-down to the General Ledger (Net Income opens the
+  P&L). Trial Balance now reads the engine; its output is unchanged. No
+  database change. Not done in this step: General Ledger still has its own
+  query (moves in step 2 with the cash basis); passing basis CASH is refused
+  until step 2; the only typecheck errors are the two Phase 6 step 3 ones.

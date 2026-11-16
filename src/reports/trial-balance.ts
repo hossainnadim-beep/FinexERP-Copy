@@ -1,8 +1,9 @@
-import { Prisma, withCompany } from "@/lib/db";
+import { withCompany } from "@/lib/db";
 import { assertCan, type Actor } from "@/lib/rbac";
-import { fiscalYearStart, parseISODate, type ISODate } from "@/ledger/dates";
+import { parseISODate, type ISODate } from "@/ledger/dates";
 import { assertLedgerIntegrity, IntegrityError } from "@/ledger/integrity";
-import { Decimal, ZERO } from "@/ledger/money";
+import { type Decimal, ZERO } from "@/ledger/money";
+import { balancesAsAt, loadReportAccounts } from "./engine/ledger-lines";
 
 /**
  * Trial Balance as at a date (management report, QBO layout).
@@ -12,7 +13,7 @@ import { Decimal, ZERO } from "@/ledger/money";
  * earlier years is included in Retained Earnings. No closing entry exists in
  * the ledger — the roll-forward is calculated here, so the totals still tie.
  *
- * Phase 2 is accrual basis only; the Cash/Accrual toggle arrives in Phase 7.
+ * Accrual basis only for now; the Cash/Accrual toggle arrives in Phase 7 step 2.
  */
 
 export interface TrialBalanceRow {
@@ -49,33 +50,12 @@ export async function getTrialBalance(actor: Actor, asOf: ISODate): Promise<Tria
       where: { id: actor.companyId },
       select: { fiscalYearStartMonth: true },
     });
-    const fyStart = fiscalYearStart(asOf, company.fiscalYearStartMonth);
-
-    const accounts = await tx.account.findMany({
-      where: { companyId: actor.companyId },
-      include: { accountType: true },
-      orderBy: { code: "asc" },
-    });
-    const sums = await tx.$queryRaw<{ account_id: string; in_fy: boolean; d: string; c: string }[]>(Prisma.sql`
-      SELECT account_id, (entry_date >= ${fyStart}::date) AS in_fy,
-             sum(home_debit)::text AS d, sum(home_credit)::text AS c
-        FROM journal_lines
-       WHERE company_id = ${actor.companyId}::uuid AND entry_date <= ${asOf}::date
-       GROUP BY account_id, in_fy`);
-
-    // Net balance per account, debit-positive.
-    let priorYearPL = ZERO; // debit-positive net of income/expense accounts before this fiscal year
-    const net = new Map<string, Decimal>();
-    const classOf = new Map(accounts.map((a) => [a.id, a.accountType.class]));
-    for (const s of sums) {
-      const amount = new Decimal(s.d).minus(s.c);
-      const isPL = classOf.get(s.account_id) === "INCOME" || classOf.get(s.account_id) === "EXPENSE";
-      if (isPL && !s.in_fy) {
-        priorYearPL = priorYearPL.plus(amount);
-        continue;
-      }
-      net.set(s.account_id, (net.get(s.account_id) ?? ZERO).plus(amount));
-    }
+    // Balances come from the report engine (Phase 7), with the year-end roll-forward applied.
+    const accounts = await loadReportAccounts(tx, actor.companyId);
+    const asAt = await balancesAsAt(tx, actor.companyId, accounts, asOf, company.fiscalYearStartMonth, "ACCRUAL");
+    const fyStart = asAt.fiscalYearStart;
+    const priorYearPL = asAt.priorYearEarnings.negated(); // debit-positive
+    const net = new Map<string, Decimal>(asAt.balances); // debit-positive
     const retained = accounts.find((a) => a.systemRole === "RETAINED_EARNINGS");
     if (!retained) throw new Error("The Retained Earnings system account is missing");
     if (!priorYearPL.isZero()) net.set(retained.id, (net.get(retained.id) ?? ZERO).plus(priorYearPL));
@@ -87,20 +67,17 @@ export async function getTrialBalance(actor: Actor, asOf: ISODate): Promise<Tria
       const balance = net.get(a.id) ?? ZERO;
       if (balance.isZero()) continue;
       const side = balance.isPositive() ? "DEBIT" : "CREDIT";
-      const normalSide = (a.accountType.normalBalance === "DEBIT") !== a.isContra ? "DEBIT" : "CREDIT";
-      // Exchange gain/loss and rounding are two-way accounts by nature.
-      const twoWay = a.systemRole === "FX_GAIN_LOSS" || a.systemRole === "ROUNDING";
       if (side === "DEBIT") totalDebit = totalDebit.plus(balance);
       else totalCredit = totalCredit.plus(balance.abs());
       rows.push({
         accountId: a.id,
         code: a.code,
         name: a.name,
-        accountType: a.accountType.name,
-        accountClass: a.accountType.class,
+        accountType: a.typeName,
+        accountClass: a.accountClass,
         debit: side === "DEBIT" ? balance.toFixed(2) : "",
         credit: side === "CREDIT" ? balance.abs().toFixed(2) : "",
-        abnormal: side !== normalSide && !twoWay,
+        abnormal: side !== a.normalSide && !a.twoWay, // exchange gain/loss and rounding are two-way by nature
         includesPriorYearEarnings: a.id === retained.id && !priorYearPL.isZero(),
       });
     }
