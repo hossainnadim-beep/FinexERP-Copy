@@ -10,6 +10,7 @@ import { requireActor, requirePagePermission } from "@/lib/session";
 import { getCompany } from "@/modules/companies/service";
 import { listPurchaseDocuments } from "@/modules/purchases/queries";
 import { getVendor, listVendorPaymentTerms, vendorBalances } from "@/modules/purchases/vendors";
+import { loadWithholdingFormData } from "@/modules/tax/withholding/form-data";
 import { statusLabel } from "../../purchases/labels";
 import { VendorForm } from "../vendor-form";
 
@@ -24,6 +25,9 @@ export default async function VendorPage({ params }: { params: Promise<{ company
     throw e;
   });
   const [company, terms, docs, balances] = await Promise.all([getCompany(actor), listVendorPaymentTerms(actor), listPurchaseDocuments(actor, { vendorId }), vendorBalances(actor)]);
+  // Withholding fields appear only when a switch is on (L0.1); a category this vendor already uses stays listed.
+  const usedCategories = [v.tdsCategoryId, v.vdsCategoryId].filter((id): id is string => !!id);
+  const withholding = await loadWithholdingFormData(actor, false, usedCategories);
   const canEdit = can(actor.role, "purchases.manage");
   const today = new Date().toISOString().slice(0, 10);
   const purchases = `/c/${companyId}/purchases`;
@@ -43,10 +47,12 @@ export default async function VendorPage({ params }: { params: Promise<{ company
         canEdit={canEdit}
         isActive={v.isActive}
         terms={terms}
+        withholding={withholding}
         initial={{
           name: v.name, email: v.email ?? "", phone: v.phone ?? "", address: v.address ?? "", notes: v.notes ?? "",
           termsId: v.termsId ?? "", bin: v.bin ?? "", tin: v.tin ?? "",
           isVatRegistered: v.isVatRegistered === null ? "" : v.isVatRegistered ? "yes" : "no",
+          tdsCategoryId: v.tdsCategoryId ?? "", vdsCategoryId: v.vdsCategoryId ?? "", hasReturnProof: v.hasReturnProof ? "yes" : "no",
         }}
       />
       <h2 className="mt-8 mb-2 text-base font-medium">Transactions</h2>
