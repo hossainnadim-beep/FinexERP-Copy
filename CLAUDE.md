@@ -588,3 +588,30 @@ Available only when the Mushak forms switch is ON.
   committed). The typecheck is clean, 366 Vitest tests pass and all 48
   Playwright flows pass. Phase 6 step 3 itself is still WIP and unreviewed;
   Phase 7 step 2 still awaits my check.
+- Phase 7 step 2 and the vendor page fix: COMMITTED on 16/11/2026 (cc78f05,
+  d04e381), not pushed. Step 2's cash-basis figures are still unverified
+  against QBO.
+- Phase 7 step 3 of 7 (IFRS statements): BUILT on 16/11/2026, not committed,
+  awaiting my check. 376 Vitest tests pass; typecheck clean. Playwright: all
+  49 flows passed, but across two runs, not one: the first full run lost two
+  flows to a full disk ("no space left on device", about 0.5 GB free), and
+  those specs passed on rerun after the test build folder was cleared.
+  Built: Statement of Financial Position (current / non-current, by line
+  item), Statement of Profit or Loss by function or by nature (company
+  setting) with Other Comprehensive Income as one statement or two,
+  Statement of Changes in Equity (opening, profit, OCI, capital introduced,
+  dividends and drawings, prior-period adjustments, other movements,
+  closing, per component), notes (expenses by nature; accounts behind every
+  line, each opening its General Ledger), previous year shown by default,
+  abnormal balances flagged and not reclassified, interlink checks that
+  block a statement that does not tie. Accrual only. Database: migration
+  `20261119090000_phase7_ifrs_presentation` adds four presentation columns
+  to `statement_line_items` (IAS 1 group, OCI reclassifiable, equity
+  component, reserve an OCI item closes to); run `npm run db:seed` after
+  migrating. OCI decision Q10 applies to the IFRS statements only: OCI
+  accumulates in Other reserves there, while the QBO-style Balance Sheet and
+  Trial Balance still roll everything into Retained Earnings (total equity
+  is the same on both). Not built: free-text accounting policy notes (moved
+  to step 5); Statement of Cash Flows is step 4.
+- 16/11/2026, after disk space was cleared: the full Playwright suite passed
+  in one run, 49 of 49 flows, with Phase 7 step 3 in place.

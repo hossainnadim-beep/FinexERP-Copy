@@ -20,7 +20,7 @@ export async function seedReferenceData(db: PrismaClient): Promise<void> {
       await tx.accountType.upsert({ where: { code: t.code }, create: data, update: data });
     }
     for (const [i, l] of STATEMENT_LINE_ITEMS.entries()) {
-      const data = { ...l, sortOrder: i + 1 };
+      const data = { plGroup: null, ociReclassifiable: null, equityComponent: null, closesToLineItemCode: null, ...l, sortOrder: i + 1 };
       await tx.statementLineItem.upsert({ where: { code: l.code }, create: data, update: data });
     }
     for (const [i, n] of EXPENSE_NATURES.entries()) {

@@ -33,7 +33,26 @@ export const ACCOUNT_TYPES: {
 ];
 
 /** IAS 1 line items. SFP = Statement of Financial Position, PL = Profit or Loss. */
-export const STATEMENT_LINE_ITEMS: { code: string; statement: "SFP" | "PL" | "OCI"; label: string }[] = [
+export type PlGroup =
+  | "REVENUE" | "COST_OF_SALES" | "OTHER_INCOME" | "DISTRIBUTION_COSTS" | "ADMINISTRATIVE_EXPENSES" | "OTHER_EXPENSES"
+  | "FINANCE_INCOME" | "FINANCE_COSTS" | "SHARE_OF_ASSOCIATES" | "INCOME_TAX_EXPENSE" | "DISCONTINUED_OPERATIONS";
+export type EquityComponent = "SHARE_CAPITAL" | "RETAINED_EARNINGS" | "OTHER_RESERVES";
+
+export interface StatementLineItemSeed {
+  code: string;
+  statement: "SFP" | "PL" | "OCI";
+  label: string;
+  /** Profit or loss items: the IAS 1 presentation group that drives the statement layout. */
+  plGroup?: PlGroup;
+  /** OCI items: may be reclassified to profit or loss later. */
+  ociReclassifiable?: boolean;
+  /** Equity items: column of the Statement of Changes in Equity. */
+  equityComponent?: EquityComponent;
+  /** OCI items: the equity line item that accumulates them. */
+  closesToLineItemCode?: string;
+}
+
+export const STATEMENT_LINE_ITEMS: StatementLineItemSeed[] = [
   // Assets
   { code: "PPE", statement: "SFP", label: "Property, plant and equipment" },
   { code: "ROU_ASSETS", statement: "SFP", label: "Right-of-use assets" },
@@ -47,9 +66,9 @@ export const STATEMENT_LINE_ITEMS: { code: string; statement: "SFP" | "PL" | "OC
   { code: "OTHER_ASSETS", statement: "SFP", label: "Other assets" },
   { code: "CASH_AND_CASH_EQUIVALENTS", statement: "SFP", label: "Cash and cash equivalents" },
   // Equity
-  { code: "SHARE_CAPITAL", statement: "SFP", label: "Share capital" },
-  { code: "RETAINED_EARNINGS", statement: "SFP", label: "Retained earnings" },
-  { code: "OTHER_RESERVES", statement: "SFP", label: "Other reserves" },
+  { code: "SHARE_CAPITAL", statement: "SFP", equityComponent: "SHARE_CAPITAL", label: "Share capital" },
+  { code: "RETAINED_EARNINGS", statement: "SFP", equityComponent: "RETAINED_EARNINGS", label: "Retained earnings" },
+  { code: "OTHER_RESERVES", statement: "SFP", equityComponent: "OTHER_RESERVES", label: "Other reserves" },
   // Liabilities
   { code: "BORROWINGS", statement: "SFP", label: "Borrowings" },
   { code: "LEASE_LIABILITIES", statement: "SFP", label: "Lease liabilities" },
@@ -61,20 +80,20 @@ export const STATEMENT_LINE_ITEMS: { code: string; statement: "SFP" | "PL" | "OC
   { code: "CURRENT_TAX_LIABILITIES", statement: "SFP", label: "Current tax liabilities" },
   { code: "OTHER_LIABILITIES", statement: "SFP", label: "Other liabilities" },
   // Profit or loss (IAS 1 presentation groups)
-  { code: "REVENUE", statement: "PL", label: "Revenue" },
-  { code: "COST_OF_SALES", statement: "PL", label: "Cost of sales" },
-  { code: "OTHER_INCOME", statement: "PL", label: "Other income" },
-  { code: "DISTRIBUTION_COSTS", statement: "PL", label: "Distribution costs" },
-  { code: "ADMINISTRATIVE_EXPENSES", statement: "PL", label: "Administrative expenses" },
-  { code: "OTHER_EXPENSES", statement: "PL", label: "Other expenses" },
-  { code: "FINANCE_INCOME", statement: "PL", label: "Finance income" },
-  { code: "FINANCE_COSTS", statement: "PL", label: "Finance costs" },
-  { code: "SHARE_OF_ASSOCIATES", statement: "PL", label: "Share of profit of associates and joint ventures" },
-  { code: "INCOME_TAX_EXPENSE", statement: "PL", label: "Income tax expense" },
-  { code: "DISCONTINUED_OPERATIONS", statement: "PL", label: "Profit or loss from discontinued operations" },
+  { code: "REVENUE", statement: "PL", plGroup: "REVENUE", label: "Revenue" },
+  { code: "COST_OF_SALES", statement: "PL", plGroup: "COST_OF_SALES", label: "Cost of sales" },
+  { code: "OTHER_INCOME", statement: "PL", plGroup: "OTHER_INCOME", label: "Other income" },
+  { code: "DISTRIBUTION_COSTS", statement: "PL", plGroup: "DISTRIBUTION_COSTS", label: "Distribution costs" },
+  { code: "ADMINISTRATIVE_EXPENSES", statement: "PL", plGroup: "ADMINISTRATIVE_EXPENSES", label: "Administrative expenses" },
+  { code: "OTHER_EXPENSES", statement: "PL", plGroup: "OTHER_EXPENSES", label: "Other expenses" },
+  { code: "FINANCE_INCOME", statement: "PL", plGroup: "FINANCE_INCOME", label: "Finance income" },
+  { code: "FINANCE_COSTS", statement: "PL", plGroup: "FINANCE_COSTS", label: "Finance costs" },
+  { code: "SHARE_OF_ASSOCIATES", statement: "PL", plGroup: "SHARE_OF_ASSOCIATES", label: "Share of profit of associates and joint ventures" },
+  { code: "INCOME_TAX_EXPENSE", statement: "PL", plGroup: "INCOME_TAX_EXPENSE", label: "Income tax expense" },
+  { code: "DISCONTINUED_OPERATIONS", statement: "PL", plGroup: "DISCONTINUED_OPERATIONS", label: "Profit or loss from discontinued operations" },
   // Other comprehensive income
-  { code: "OCI_NOT_RECLASSIFIABLE", statement: "OCI", label: "OCI – items that will not be reclassified to profit or loss" },
-  { code: "OCI_RECLASSIFIABLE", statement: "OCI", label: "OCI – items that may be reclassified to profit or loss" },
+  { code: "OCI_NOT_RECLASSIFIABLE", statement: "OCI", ociReclassifiable: false, closesToLineItemCode: "OTHER_RESERVES", label: "OCI – items that will not be reclassified to profit or loss" },
+  { code: "OCI_RECLASSIFIABLE", statement: "OCI", ociReclassifiable: true, closesToLineItemCode: "OTHER_RESERVES", label: "OCI – items that may be reclassified to profit or loss" },
 ];
 
 export const EXPENSE_NATURES: { code: string; label: string }[] = [

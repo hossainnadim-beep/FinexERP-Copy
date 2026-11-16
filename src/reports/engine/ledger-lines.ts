@@ -31,6 +31,11 @@ export interface ReportAccount {
   /** Exchange gain/loss and rounding swing both ways by nature and are never flagged as abnormal. */
   twoWay: boolean;
   systemRole: string | null;
+  // Presentation mapping (D2), used by the IFRS statements.
+  lineItemCode: string;
+  /** Current vs non-current; null for equity, income and expense accounts. */
+  isCurrent: boolean | null;
+  expenseNatureCode: string | null;
 }
 
 /** The company's accounts; on the cash basis, plus the two report-only "Unapplied" accounts. */
@@ -42,7 +47,7 @@ export async function loadReportAccounts(tx: Tx, companyId: string, basis: Basis
   });
   const virtual: ReportAccount[] =
     basis === "CASH"
-      ? VIRTUAL_ACCOUNTS.map((v) => ({ ...v, code: "", parentId: null, twoWay: false, systemRole: null }))
+      ? VIRTUAL_ACCOUNTS.map((v) => ({ ...v, code: "", parentId: null, twoWay: false, systemRole: null, lineItemCode: "", isCurrent: null, expenseNatureCode: null }))
       : [];
   return [...accounts.map((a): ReportAccount => ({
     id: a.id,
@@ -55,6 +60,9 @@ export async function loadReportAccounts(tx: Tx, companyId: string, basis: Basis
     normalSide: (a.accountType.normalBalance === "DEBIT") !== a.isContra ? "DEBIT" : "CREDIT",
     twoWay: a.systemRole === "FX_GAIN_LOSS" || a.systemRole === "ROUNDING",
     systemRole: a.systemRole,
+    lineItemCode: a.lineItemCode,
+    isCurrent: a.isCurrent,
+    expenseNatureCode: a.expenseNatureCode,
   })), ...virtual];
 }
 

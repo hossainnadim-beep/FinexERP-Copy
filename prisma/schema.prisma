@@ -70,6 +70,29 @@ enum CashflowClass {
   CASH_EQUIVALENT
 }
 
+/// IAS 1 presentation group of a profit or loss line item (CLAUDE.md D2, G2).
+/// The statement layout and its subtotals are driven by this, never by a code or a name.
+enum PlGroup {
+  REVENUE
+  COST_OF_SALES
+  OTHER_INCOME
+  DISTRIBUTION_COSTS
+  ADMINISTRATIVE_EXPENSES
+  OTHER_EXPENSES
+  FINANCE_INCOME
+  FINANCE_COSTS
+  SHARE_OF_ASSOCIATES
+  INCOME_TAX_EXPENSE
+  DISCONTINUED_OPERATIONS
+}
+
+/// Column of the Statement of Changes in Equity (G4).
+enum EquityComponent {
+  SHARE_CAPITAL
+  RETAINED_EARNINGS
+  OTHER_RESERVES
+}
+
 enum Statement {
   SFP // Statement of Financial Position
   PL // Statement of Profit or Loss
@@ -454,6 +477,17 @@ model StatementLineItem {
   statement Statement
   label     String
   sortOrder Int       @map("sort_order")
+
+  // Presentation roles (Phase 7 step 3). Configuration data (J3).
+  /// Profit or loss items only.
+  plGroup           PlGroup?         @map("pl_group")
+  /// OCI items only: may the item be reclassified to profit or loss later (G3)?
+  ociReclassifiable Boolean?         @map("oci_reclassifiable")
+  /// Equity items only: the column of the Statement of Changes in Equity.
+  equityComponent   EquityComponent? @map("equity_component")
+  /// OCI items only: the equity line item that accumulates this item (IAS 1:
+  /// OCI is carried in its own reserve, not in retained earnings). Null = retained earnings.
+  closesToLineItemCode String?       @map("closes_to_line_item_code")
 
   detailTypes DetailType[]
   accounts    Account[]

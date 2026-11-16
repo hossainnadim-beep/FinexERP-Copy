@@ -154,3 +154,45 @@ test("Cash/Accrual toggle: an unpaid invoice counts on the accrual basis only, t
   await expect(page.getByTestId("tb-total-debit")).toHaveText(await page.getByTestId("tb-total-credit").innerText());
   await expect(page.getByTestId("tb-1200")).toHaveCount(0);
 });
+
+test("IFRS statements: Financial Position ties, Profit or Loss by function, Changes in Equity, notes drill-down", async ({ page }) => {
+  await login(page);
+  await page.goto(base);
+  await page.getByRole("link", { name: "Financial Position" }).click();
+  await page.getByLabel("As at").fill("2026-06-30");
+  await page.getByLabel("Comparative").selectOption("NONE");
+  await page.getByRole("button", { name: "Run report" }).click();
+  await expect(page.getByTestId("report-basis")).toContainText("IFRS (IAS 1)");
+  const sfp = page.getByTestId("ifrs-financial-position");
+  await expect(sfp.getByTestId("ifrs-ca:CASH_AND_CASH_EQUIVALENTS")).toContainText("10,80,000.00");
+  await expect(sfp.getByTestId("ifrs-totalAssets")).toContainText("10,80,000.00");
+  await expect(sfp.getByTestId("ifrs-eq:SHARE_CAPITAL")).toContainText("10,00,000.00");
+  await expect(sfp.getByTestId("ifrs-eq:PROFIT")).toContainText("80,000.00");
+  await expect(sfp.getByTestId("ifrs-totalEquityAndLiabilities")).toContainText("10,80,000.00");
+
+  // Profit or loss with the previous year beside it (IFRS requires comparatives).
+  await page.goto(`${base}/reports/ifrs/profit-or-loss?from=2026-07-01&to=2027-06-30`);
+  const pl = page.getByTestId("ifrs-profit-or-loss");
+  await expect(pl.locator("thead")).toContainText("01/07/2025 – 30/06/2026");
+  await expect(pl.getByTestId("ifrs-REVENUE")).toContainText("3,00,000.00");
+  await expect(pl.getByTestId("ifrs-COST_OF_SALES")).toContainText("(1,00,000.00)"); // expenses in brackets
+  await expect(pl.getByTestId("ifrs-grossProfit")).toContainText("2,00,000.00");
+  await expect(pl.getByTestId("ifrs-profit")).toContainText("80,000.00");
+  await expect(pl.getByTestId("ifrs-totalComprehensiveIncome")).toContainText("80,000.00");
+
+  // Line → note with the accounts behind it → General Ledger.
+  await pl.getByRole("link", { name: "Revenue" }).click();
+  await expect(page).toHaveURL(/reports\/ifrs\/notes\?from=2026-07-01&to=2027-06-30/);
+  await expect(page.getByTestId("note-expenses-by-nature").getByTestId("ifrs-totalOperatingExpenses")).toContainText("2,20,000.00");
+  const note = page.getByTestId("note-REVENUE");
+  await expect(note).toContainText("4000");
+  await note.getByRole("link", { name: "Sales", exact: true }).click();
+  await expect(page).toHaveURL(/reports\/general-ledger\?from=2026-07-01&to=2027-06-30&account=/);
+
+  // Changes in equity: last year's closing balance is this year's opening balance.
+  await page.goto(`${base}/reports/ifrs/changes-in-equity?from=2026-07-01&to=2027-06-30`);
+  const first = page.getByTestId("soce-period-0");
+  await expect(first.getByTestId("soce-capitalIntroduced")).toContainText("10,00,000.00");
+  await expect(first.getByTestId("soce-closing")).toContainText("10,80,000.00");
+  await expect(page.getByTestId("soce-period-1").getByTestId("soce-opening")).toContainText("10,80,000.00");
+});

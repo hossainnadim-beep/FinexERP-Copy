@@ -69,6 +69,11 @@ export default async function CompanyLayout({
           <NavLink href={`${base}/reports/customer-balances`}>Customer balances</NavLink>
           <NavLink href={`${base}/reports/ap-ageing`}>A/P ageing</NavLink>
           <NavLink href={`${base}/reports/vendor-balances`}>Vendor balances</NavLink>
+          <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">IFRS statements</div>
+          <NavLink href={`${base}/reports/ifrs/financial-position`}>Financial Position</NavLink>
+          <NavLink href={`${base}/reports/ifrs/profit-or-loss`}>Profit or Loss and OCI</NavLink>
+          <NavLink href={`${base}/reports/ifrs/changes-in-equity`}>Changes in Equity</NavLink>
+          <NavLink href={`${base}/reports/ifrs/notes`}>Notes</NavLink>
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Settings</div>
           <NavLink href={`${base}/settings`} exact>Company</NavLink>
           {can(actor.role, "users.view") ? <NavLink href={`${base}/settings/users`}>Users</NavLink> : null}
