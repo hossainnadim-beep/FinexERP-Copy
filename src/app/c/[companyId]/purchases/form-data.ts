@@ -5,21 +5,24 @@ import { getPack } from "@/localisation";
 import { listAccounts } from "@/modules/accounts/service";
 import { getCompany } from "@/modules/companies/service";
 import { listVendorPaymentTerms, listVendors } from "@/modules/purchases/vendors";
+import { loadTaxFormData } from "@/modules/tax/form-data";
 
 /** Lists every purchase form needs. Inactive records already used by a document are kept selectable. */
-export async function loadPurchaseFormData(actor: Actor, keep: { vendorId?: string | null; accountIds?: string[] } = {}) {
-  const [company, vendors, terms, accounts, closing] = await Promise.all([
+export async function loadPurchaseFormData(actor: Actor, keep: { vendorId?: string | null; accountIds?: string[]; taxCodeIds?: string[] } = {}) {
+  const [company, vendors, terms, accounts, closing, tax] = await Promise.all([
     getCompany(actor),
     listVendors(actor, { includeInactive: true }),
     listVendorPaymentTerms(actor),
     listAccounts(actor, { includeInactive: true }),
     getClosingSettings(actor),
+    loadTaxFormData(actor, "PURCHASES", keep.taxCodeIds),
   ]);
   const keepAccounts = new Set(keep.accountIds ?? []);
   const usable = accounts.filter((a) => a.isActive || keepAccounts.has(a.id));
   return {
     company,
     closingDate: closing.closingDate,
+    tax,
     paymentMethods: getPack(company.countryPack).paymentMethods,
     vendors: vendors
       .filter((v) => v.isActive || v.id === keep.vendorId)

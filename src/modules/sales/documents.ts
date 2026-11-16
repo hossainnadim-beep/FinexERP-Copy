@@ -4,12 +4,13 @@ import { conflict, isUniqueViolation, validation } from "@/lib/errors";
 import { guardBankLocked } from "@/modules/banking/common";
 import { assertCan, type Actor } from "@/lib/rbac";
 import { addDays, parseISODate, toISODate } from "@/ledger/dates";
-import { sum } from "@/ledger/money";
+import { sum, type Decimal } from "@/ledger/money";
 import { postTransaction, type ClosingOverrideInput, type PostingLine } from "@/ledger/postTransaction";
 import { reverseEntry } from "@/ledger/reverseEntry";
 import { nextDocNo } from "@/ledger/sequences";
 import { firstIssue } from "@/modules/auth/service";
 import { writeAudit } from "@/modules/audit/service";
+import { computeDocumentTax, taxPosting, writeTaxLines, type TaxedDocument, type TaxPosting } from "@/modules/tax/apply";
 import {
   assertMoneyAccount,
   buildLines,
@@ -59,6 +60,8 @@ const salesDocSchema = z.object({
   message: optionalText(1000),
   /** Internal memo. */
   memo: optionalText(1000),
+  /** Tax pricing (only used when a line has a tax code); defaults to the company setting. */
+  priceMode: z.enum(["EXCLUSIVE", "INCLUSIVE"]).nullish(),
   lines: z.array(salesLineSchema).min(1, "Add at least one line").max(500),
   closingOverride: closingOverrideSchema,
 });
@@ -105,6 +108,18 @@ async function resolveHeader(tx: Tx, actor: Actor, type: SalesFormType, data: Pa
   return { date, customer, termsId, dueDate, depositAccountId };
 }
 
+/** Optional VAT / SD for the document (null = no tax applies; the document posts exactly as before Phase 6). */
+async function salesTax(tx: Tx, actor: Actor, data: ParsedDoc, date: string, currency: string, built: { lines: BuiltLine[]; total: Decimal }, keepCodeIds?: Set<string>) {
+  const taxed = await computeDocumentTax(tx, actor.companyId, {
+    side: "SALES", date, currency, priceMode: data.priceMode, keepCodeIds,
+    lines: built.lines.map((l) => ({ taxCodeId: l.taxCodeId, amount: l.amount, quantity: l.quantity })),
+  });
+  const posting = taxed ? await taxPosting(tx, actor.companyId, "SALES", taxed) : null;
+  return { taxed, posting, total: taxed ? taxed.gross : built.total };
+}
+
+const taxColumns = (t: TaxedDocument | null) => ({ taxPriceMode: t?.priceMode ?? null, taxTotal: t?.vat ?? 0, sdTotal: t?.sd ?? 0 });
+
 /** Post the ledger entry for an invoice, sales receipt or credit note. */
 async function postSalesEntry(
   tx: Tx,
@@ -114,27 +129,36 @@ async function postSalesEntry(
   lines: BuiltLine[],
   version: number,
   closingOverride: ClosingOverrideInput | null | undefined,
+  tax: { posting: TaxPosting | null; total: Decimal },
 ) {
-  const total = sum(lines.map((l) => l.amount));
+  const total = tax.total;
+  // With tax, income is the NET of each line; VAT and SD go to their own liability accounts (L2).
   const income = lines
-    .filter((l) => l.amount.greaterThan(0))
-    .map((l) => ({ accountId: l.accountId, amount: l.amount, description: l.description ?? l.itemName }));
+    .map((l, i) => ({ accountId: l.accountId, amount: tax.posting ? tax.posting.lineAmounts[i] : l.amount, description: l.description ?? l.itemName }))
+    .filter((l) => l.amount.greaterThan(0));
+  const taxCredits = tax.posting
+    ? [
+        ...(tax.posting.outputVat.greaterThan(0) ? [{ accountId: tax.posting.accounts.outputVat!, amount: tax.posting.outputVat, description: "Output VAT" }] : []),
+        ...(tax.posting.sdPayable.greaterThan(0) ? [{ accountId: tax.posting.accounts.sdPayable!, amount: tax.posting.sdPayable, description: "Supplementary duty" }] : []),
+      ]
+    : [];
+  const credits = [...income, ...taxCredits];
   let posting: PostingLine[];
   if (type === "INVOICE") {
     const ar = await systemAccountId(tx, actor.companyId, "ACCOUNTS_RECEIVABLE");
     posting = [
       { accountId: ar, debit: total, customerId: doc.customerId },
-      ...income.map((l) => ({ accountId: l.accountId, credit: l.amount, description: l.description })),
+      ...credits.map((l) => ({ accountId: l.accountId, credit: l.amount, description: l.description })),
     ];
   } else if (type === "SALES_RECEIPT") {
     posting = [
       { accountId: doc.depositAccountId!, debit: total },
-      ...income.map((l) => ({ accountId: l.accountId, credit: l.amount, description: l.description })),
+      ...credits.map((l) => ({ accountId: l.accountId, credit: l.amount, description: l.description })),
     ];
   } else {
     const ar = await systemAccountId(tx, actor.companyId, "ACCOUNTS_RECEIVABLE");
     posting = [
-      ...income.map((l) => ({ accountId: l.accountId, debit: l.amount, description: l.description })),
+      ...credits.map((l) => ({ accountId: l.accountId, debit: l.amount, description: l.description })),
       { accountId: ar, credit: total, customerId: doc.customerId },
     ];
   }
@@ -159,6 +183,7 @@ export async function createSalesDocumentTx(
   const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
   const h = await resolveHeader(tx, actor, type, data);
   const built = await buildLines(tx, actor.companyId, company.homeCurrency, data.lines);
+  const tax = await salesTax(tx, actor, data, h.date, company.homeCurrency, built);
   const docNo = data.docNo || (await nextDocNo(tx, actor.companyId, type));
   const doc = await tx.document.create({
     data: {
@@ -177,8 +202,9 @@ export async function createSalesDocumentTx(
       billingAddress: data.billingAddress ?? h.customer?.billingAddress ?? null,
       message: data.message,
       memo: data.memo,
-      total: built.total,
-      balance: type === "INVOICE" || type === "CREDIT_NOTE" ? built.total : 0,
+      total: tax.total,
+      ...taxColumns(tax.taxed),
+      balance: type === "INVOICE" || type === "CREDIT_NOTE" ? tax.total : 0,
       estimateStatus: type === "ESTIMATE" ? "PENDING" : null,
       convertedFromId: extra.convertedFromId ?? null,
       createdBy: actor.userId,
@@ -188,10 +214,14 @@ export async function createSalesDocumentTx(
 
   let entryNo: number | null = null;
   if (type !== "ESTIMATE") {
+    await writeTaxLines(tx, {
+      companyId: actor.companyId, documentId: doc.id, date: h.date, side: "SALES", sign: type === "CREDIT_NOTE" ? -1 : 1,
+      taxed: tax.taxed, lineAccountIds: built.lines.map((l) => l.accountId), accounts: tax.posting?.accounts,
+    });
     const entry = await postSalesEntry(
       tx, actor, type,
       { id: doc.id, docNo, date: h.date, customerId: doc.customerId, customerName: h.customer?.name ?? null, depositAccountId: h.depositAccountId },
-      built.lines, 1, data.closingOverride,
+      built.lines, 1, data.closingOverride, tax,
     );
     await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
     entryNo = entry.entryNo;
@@ -202,10 +232,10 @@ export async function createSalesDocumentTx(
     action: `${type.toLowerCase()}.create`,
     entityType: "document",
     entityId: doc.id,
-    summary: `Created ${DOC_LABEL[type].toLowerCase()} ${docNo}${h.customer ? ` for ${h.customer.name}` : ""}, total ${money(built.total)}${entryNo ? ` (ledger entry ${entryNo})` : ""}`,
+    summary: `Created ${DOC_LABEL[type].toLowerCase()} ${docNo}${h.customer ? ` for ${h.customer.name}` : ""}, total ${money(tax.total)}${entryNo ? ` (ledger entry ${entryNo})` : ""}`,
     newValue: await snapshot(tx, doc.id),
   });
-  return { documentId: doc.id, docNo, entryNo, total: money(built.total) };
+  return { documentId: doc.id, docNo, entryNo, total: money(tax.total) };
 }
 
 async function withDocNoConflict<T>(docNo: string | undefined, fn: () => Promise<T>): Promise<T> {
@@ -242,9 +272,10 @@ export async function updateSalesDocument(actor: Actor, type: SalesFormType, id:
       if (apps.length > 0 && h.customer?.id !== doc.customerId) {
         throw validation(`Payments or credits are applied to this ${DOC_LABEL[type].toLowerCase()}, so its customer cannot be changed.`);
       }
-      const oldLines = await tx.documentLine.findMany({ where: { documentId: id }, select: { itemId: true } });
+      const oldLines = await tx.documentLine.findMany({ where: { documentId: id }, select: { itemId: true, taxCodeId: true } });
       const built = await buildLines(tx, actor.companyId, doc.currency, data.lines, new Set(oldLines.map((l) => l.itemId!).filter(Boolean)));
-      if (built.total.lessThan(applied)) {
+      const tax = await salesTax(tx, actor, data, h.date, doc.currency, built, new Set(oldLines.map((l) => l.taxCodeId!).filter(Boolean)));
+      if (tax.total.lessThan(applied)) {
         throw validation(
           type === "INVOICE"
             ? `${money(applied)} has already been received against this invoice, so its total cannot be less than that.`
@@ -277,19 +308,24 @@ export async function updateSalesDocument(actor: Actor, type: SalesFormType, id:
           billingAddress: data.billingAddress,
           message: data.message,
           memo: data.memo,
-          total: built.total,
+          total: tax.total,
+          ...taxColumns(tax.taxed),
           // Set together with the total, so balance <= total holds at every step.
-          balance: type === "INVOICE" || type === "CREDIT_NOTE" ? built.total.minus(applied) : 0,
+          balance: type === "INVOICE" || type === "CREDIT_NOTE" ? tax.total.minus(applied) : 0,
           version,
         },
       });
       await writeLines(tx, actor.companyId, id, built.lines);
       let entryNo: number | null = null;
       if (posting) {
+        await writeTaxLines(tx, {
+          companyId: actor.companyId, documentId: id, date: h.date, side: "SALES", sign: type === "CREDIT_NOTE" ? -1 : 1,
+          taxed: tax.taxed, lineAccountIds: built.lines.map((l) => l.accountId), accounts: tax.posting?.accounts,
+        });
         const entry = await postSalesEntry(
           tx, actor, type,
           { id, docNo, date: h.date, customerId: h.customer?.id ?? null, customerName: h.customer?.name ?? null, depositAccountId: h.depositAccountId },
-          built.lines, version, data.closingOverride,
+          built.lines, version, data.closingOverride, tax,
         );
         await tx.document.update({ where: { id }, data: { currentJournalEntryId: entry.id } });
         entryNo = entry.entryNo;
@@ -397,11 +433,13 @@ export async function convertEstimateToInvoice(actor: Actor, estimateId: string,
         billingAddress: est.billingAddress,
         message: est.message,
         memo: est.memo ?? `From estimate ${est.docNo}`,
+        priceMode: est.taxPriceMode,
         lines: lines.map((l) => ({
           itemId: l.itemId!,
           description: l.description ?? undefined,
           quantity: l.quantity.toFixed(),
           unitPrice: l.unitPrice.toFixed(),
+          taxCodeId: l.taxCodeId,
         })),
       }),
       { convertedFromId: est.id },

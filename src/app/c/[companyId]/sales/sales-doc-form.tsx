@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useActionState, useState } from "react";
 import { ClosingOverrideFields } from "@/components/closing-override";
 import { ActionForm, Field, FormMessage, NativeSelect, SubmitButton } from "@/components/form";
+import { TaxSummaryRows, useTaxPreview, type TaxFormData } from "@/components/tax-fields";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { addDaysISO, formatAmount, fromMinorUnits, lineAmountMinor, type NumberFormat } from "@/lib/format";
@@ -17,6 +18,7 @@ export interface SalesFormLists {
   terms: { id: string; name: string; dueDays: number }[];
   depositAccounts: { id: string; label: string; undeposited: boolean }[];
   paymentMethods: string[];
+  tax: TaxFormData;
 }
 
 export interface SalesFormValues {
@@ -31,7 +33,9 @@ export interface SalesFormValues {
   billingAddress: string;
   message: string;
   memo: string;
-  lines: { itemId: string; description: string; quantity: string; unitPrice: string }[];
+  /** EXCLUSIVE / INCLUSIVE, or blank for the company default. */
+  priceMode: string;
+  lines: { itemId: string; description: string; quantity: string; unitPrice: string; taxCodeId: string }[];
 }
 
 interface Row {
@@ -40,6 +44,7 @@ interface Row {
   description: string;
   quantity: string;
   unitPrice: string;
+  taxCodeId: string;
 }
 
 const TITLES: Record<SalesFormType, { save: string; date: string; customerOptional: boolean }> = {
@@ -82,9 +87,11 @@ export function SalesDocForm({
   const [termsId, setTermsId] = useState(initial.termsId);
   const [dueDate, setDueDate] = useState(initial.dueDate);
   const [billingAddress, setBillingAddress] = useState(initial.billingAddress);
+  const tax = lists.tax;
+  const [priceMode, setPriceMode] = useState(initial.priceMode || tax.defaultPriceMode);
   const [rows, setRows] = useState<Row[]>(() => {
     const r = initial.lines.map((l, i) => ({ ...l, key: i }));
-    if (r.length === 0) r.push({ key: 0, itemId: "", description: "", quantity: "1", unitPrice: "" });
+    if (r.length === 0) r.push({ key: 0, itemId: "", description: "", quantity: "1", unitPrice: "", taxCodeId: "" });
     return r;
   });
   const [nextKey, setNextKey] = useState(rows.length);
@@ -114,7 +121,7 @@ export function SalesDocForm({
     update(key, { itemId, ...(item ? { description: item.description, unitPrice: item.salesPrice } : {}) });
   };
   const addRow = () => {
-    setRows((rs) => [...rs, { key: nextKey, itemId: "", description: "", quantity: "1", unitPrice: "" }]);
+    setRows((rs) => [...rs, { key: nextKey, itemId: "", description: "", quantity: "1", unitPrice: "", taxCodeId: "" }]);
     setNextKey((k) => k + 1);
   };
 
@@ -124,7 +131,12 @@ export function SalesDocForm({
   const show = (v: bigint) => formatAmount(fromMinorUnits(v), numberFormat);
   const payload = rows
     .filter((r) => r.itemId || r.unitPrice.trim() || r.description.trim())
-    .map(({ itemId, description, quantity, unitPrice }) => ({ itemId, description, quantity, unitPrice }));
+    .map(({ itemId, description, quantity, unitPrice, taxCodeId }) => ({ itemId, description, quantity, unitPrice, taxCodeId: tax.show ? taxCodeId || null : null }));
+  const preview = useTaxPreview({
+    companyId, enabled: tax.show, side: "SALES", date, priceMode,
+    lines: rows.map((r) => ({ taxCodeId: r.taxCodeId, quantity: r.quantity, unitPrice: r.unitPrice })),
+  });
+  const grossTotal = preview && !preview.error ? preview.totals.gross : null;
   const touchesClosed = !!closingDate && (date <= closingDate || (!!documentId && initial.date <= closingDate));
   const showOverride = type !== "ESTIMATE" && !readOnly && (touchesClosed || state.code === "CLOSED_PERIOD");
 
@@ -132,6 +144,7 @@ export function SalesDocForm({
     <ActionForm action={action} className="grid gap-4">
       <FormMessage state={state} />
       <input type="hidden" name="lines" value={JSON.stringify(payload)} />
+      {tax.show ? <input type="hidden" name="priceMode" value={priceMode} /> : null}
       <fieldset disabled={readOnly} className="grid gap-4">
         <div className="grid max-w-5xl gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label={t.customerOptional ? "Customer (optional)" : "Customer"} htmlFor="customerId" className="lg:col-span-2">
@@ -190,6 +203,14 @@ export function SalesDocForm({
               </Field>
             </>
           ) : null}
+          {tax.show ? (
+            <Field label="Amounts are" htmlFor="priceModeSelect" hint="Tax-inclusive: the rate you type already contains the tax.">
+              <NativeSelect id="priceModeSelect" value={priceMode} onChange={(e) => setPriceMode(e.target.value)}>
+                <option value="EXCLUSIVE">Exclusive of tax</option>
+                <option value="INCLUSIVE">Inclusive of tax</option>
+              </NativeSelect>
+            </Field>
+          ) : null}
           <Field label="Billing address" htmlFor="billingAddress" className="sm:col-span-2">
             <Input id="billingAddress" name="billingAddress" value={billingAddress} onChange={(e) => setBillingAddress(e.target.value)} maxLength={500} />
           </Field>
@@ -204,6 +225,7 @@ export function SalesDocForm({
                 <th className="min-w-52 px-2 py-2">Description</th>
                 <th className="w-24 px-2 py-2 text-right">Qty</th>
                 <th className="w-32 px-2 py-2 text-right">Rate</th>
+                {tax.show ? <th className="w-44 px-2 py-2">Tax</th> : null}
                 <th className="w-36 px-2 py-2 text-right">Amount ({currency})</th>
                 <th className="w-10" />
               </tr>
@@ -229,6 +251,14 @@ export function SalesDocForm({
                   <td className="px-2 py-1.5">
                     <Input aria-label={`Line ${i + 1} rate`} inputMode="decimal" className="text-right tabular-nums" value={r.unitPrice} onChange={(e) => update(r.key, { unitPrice: e.target.value })} />
                   </td>
+                  {tax.show ? (
+                    <td className="px-2 py-1.5">
+                      <NativeSelect aria-label={`Line ${i + 1} tax`} value={r.taxCodeId} onChange={(e) => update(r.key, { taxCodeId: e.target.value })}>
+                        <option value="">No VAT</option>
+                        {tax.codes.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                      </NativeSelect>
+                    </td>
+                  ) : null}
                   <td className="px-4 py-1.5 text-right tabular-nums" data-testid={`line-${i + 1}-amount`}>
                     {amounts[i] === null ? <span className="text-destructive">—</span> : show(amounts[i]!)}
                   </td>
@@ -241,13 +271,14 @@ export function SalesDocForm({
               ))}
             </tbody>
             <tfoot>
+              <TaxSummaryRows preview={preview} leadCols={tax.show ? 5 : 4} trailCols={1} numberFormat={numberFormat} />
               <tr className="border-t bg-muted/40 font-medium">
                 <td />
                 <td className="px-2 py-2">{!readOnly ? <Button type="button" variant="outline" size="sm" onClick={addRow}>Add line</Button> : null}</td>
-                <td colSpan={3} className="px-2 py-2 text-right">
+                <td colSpan={tax.show ? 4 : 3} className="px-2 py-2 text-right">
                   {invalid ? <span className="text-sm font-normal text-destructive">Quantity and rate allow up to 4 decimals.</span> : "Total"}
                 </td>
-                <td className="px-4 py-2 text-right tabular-nums" data-testid="doc-total">{show(total)}</td>
+                <td className="px-4 py-2 text-right tabular-nums" data-testid="doc-total">{grossTotal ? formatAmount(grossTotal, numberFormat) : show(total)}</td>
                 <td />
               </tr>
             </tfoot>

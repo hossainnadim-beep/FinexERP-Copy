@@ -171,6 +171,11 @@ enum TaxPriceMode {
   INCLUSIVE
 }
 
+enum TaxDirection {
+  OUTPUT // tax charged on sales
+  INPUT // tax suffered on purchases
+}
+
 enum RateBasis {
   PERCENT // rate is in percentage points: 15 means 15%
   FIXED_PER_UNIT // rate is an amount per unit of quantity
@@ -312,6 +317,7 @@ model Company {
   taxSettings         TaxSettings?
   taxCodes            TaxCode[]
   taxRates            TaxRate[]
+  documentTaxLines    DocumentTaxLine[]
 
   organization Organization     @relation(fields: [organizationId], references: [id])
   memberships  Membership[]
@@ -481,6 +487,7 @@ model Account {
   children              Account[]            @relation("AccountTree")
   items                 Item[]
   documentLines         DocumentLine[]
+  documentTaxLines      DocumentTaxLine[]
   depositDocuments      Document[]           @relation("DocumentDepositAccount")
   transferFromDocuments Document[]           @relation("DocumentFromAccount")
   bankImportBatches     BankImportBatch[]
@@ -661,6 +668,12 @@ model Document {
   /// The estimate an invoice was created from.
   convertedFromId  String?         @map("converted_from_id") @db.Uuid
 
+  /// Tax pricing of the document: null = no tax applied (VAT off, or no line has a tax code).
+  taxPriceMode TaxPriceMode? @map("tax_price_mode")
+  /// VAT and SD included in `total` (display copies; the truth is document_tax_lines).
+  taxTotal     Decimal       @default(0) @map("tax_total") @db.Decimal(19, 4)
+  sdTotal      Decimal       @default(0) @map("sd_total") @db.Decimal(19, 4)
+
   /// The journal entry that currently represents this document (A6).
   currentJournalEntryId String? @map("current_journal_entry_id") @db.Uuid
 
@@ -682,6 +695,7 @@ model Document {
   convertedFrom       Document?            @relation("EstimateConversion", fields: [companyId, convertedFromId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   convertedTo         Document[]           @relation("EstimateConversion")
   lines               DocumentLine[]
+  taxLines            DocumentTaxLine[]
   applicationsFrom    Application[]        @relation("ApplicationSource")
   applicationsTo      Application[]        @relation("ApplicationTarget")
   company             Company              @relation(fields: [companyId], references: [id])
@@ -799,19 +813,25 @@ model ClosingOverride {
 /// A line of a sales document. Lines may be replaced when the document is
 /// edited; the permanent record is the journal entries and the audit log.
 model DocumentLine {
-  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  companyId   String  @map("company_id") @db.Uuid
-  documentId  String  @map("document_id") @db.Uuid
-  lineNo      Int     @map("line_no")
-  itemId      String? @map("item_id") @db.Uuid
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId    String   @map("company_id") @db.Uuid
+  documentId   String   @map("document_id") @db.Uuid
+  lineNo       Int      @map("line_no")
+  itemId       String?  @map("item_id") @db.Uuid
   /// Account credited (debited on a credit note). Usually the item's income account.
-  accountId   String  @map("account_id") @db.Uuid
-  description String?
-  quantity    Decimal @db.Decimal(19, 4)
-  unitPrice   Decimal @map("unit_price") @db.Decimal(19, 4)
-  amount      Decimal @db.Decimal(19, 4)
+  accountId    String   @map("account_id") @db.Uuid
+  description  String?
+  quantity     Decimal  @db.Decimal(19, 4)
+  unitPrice    Decimal  @map("unit_price") @db.Decimal(19, 4)
+  /// quantity × rate as typed: net of tax if the document is tax-exclusive, gross if tax-inclusive.
+  amount       Decimal  @db.Decimal(19, 4)
+  /// Optional tax code (null = "No VAT"). Only on documents dated while VAT is on.
+  taxCodeId    String?  @map("tax_code_id") @db.Uuid
+  /// Purchase lines: is the VAT on this line rebatable (L2)?
+  taxRebatable Boolean? @map("tax_rebatable")
 
   company  Company  @relation(fields: [companyId], references: [id])
+  taxCode  TaxCode? @relation(fields: [companyId, taxCodeId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   document Document @relation(fields: [companyId, documentId], references: [companyId, id], onDelete: Cascade, onUpdate: Restrict)
   item     Item?    @relation(fields: [companyId, itemId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   account  Account  @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
@@ -1057,7 +1077,7 @@ model ReconciliationItem {
 
 /// Per-company tax settings. Exists only for companies that use a tax feature.
 model TaxSettings {
-  companyId String @id @map("company_id") @db.Uuid
+  companyId         String           @id @map("company_id") @db.Uuid
   /// Tax reporting basis is a SEPARATE setting from the accounting method (H8).
   /// Cash-basis tax reporting is not built yet (waits for expected QBO figures, H10).
   taxReportingBasis AccountingMethod @default(ACCRUAL) @map("tax_reporting_basis")
@@ -1072,20 +1092,22 @@ model TaxSettings {
 
 /// A tax code the user picks on a line ("No VAT" = no code). Never deleted, only deactivated.
 model TaxCode {
-  id                  String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  companyId           String      @map("company_id") @db.Uuid
-  code                String
-  name                String
-  kind                TaxCodeKind
-  scope               TaxScope    @default(BOTH)
+  id                 String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId          String      @map("company_id") @db.Uuid
+  code               String
+  name               String
+  kind               TaxCodeKind
+  scope              TaxScope    @default(BOTH)
   /// Default for the "rebatable" flag on purchase lines (L2).
-  isRebatableDefault  Boolean     @default(true) @map("is_rebatable_default")
-  isActive            Boolean     @default(true) @map("is_active")
-  createdAt           DateTime    @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt           DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+  isRebatableDefault Boolean     @default(true) @map("is_rebatable_default")
+  isActive           Boolean     @default(true) @map("is_active")
+  createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
 
-  company Company   @relation(fields: [companyId], references: [id])
-  rates   TaxRate[]
+  company       Company           @relation(fields: [companyId], references: [id])
+  rates         TaxRate[]
+  documentLines DocumentLine[]
+  taxLines      DocumentTaxLine[]
 
   @@unique([companyId, id])
   @@unique([companyId, code])
@@ -1116,4 +1138,40 @@ model TaxRate {
   @@unique([companyId, id])
   @@index([companyId, taxCodeId, component, effectiveFrom])
   @@map("tax_rates")
+}
+
+/// The tax on one document line, one row per component (VAT / SD). The single
+/// store of tax amounts: registers, the VAT return working paper and the tax-account
+/// integrity check read it. Rebuilt whenever the document is edited; a void document
+/// keeps its rows but is excluded by status. Zero-rated and exempt lines get a
+/// zero-amount VAT row so they still appear on the return.
+model DocumentTaxLine {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId   String       @map("company_id") @db.Uuid
+  documentId  String       @map("document_id") @db.Uuid
+  lineNo      Int          @map("line_no")
+  taxCodeId   String       @map("tax_code_id") @db.Uuid
+  component   TaxComponent
+  direction   TaxDirection
+  /// +1 invoice, bill, receipt, expense, cheque; -1 credit note, vendor credit.
+  sign        Int          @db.SmallInt
+  /// What the rate was applied to: net for SD, net + SD for VAT.
+  baseAmount  Decimal      @map("base_amount") @db.Decimal(19, 4)
+  /// Snapshot of the rate used (percentage points or amount per unit).
+  rateApplied Decimal      @map("rate_applied") @db.Decimal(18, 8)
+  basis       RateBasis
+  amount      Decimal      @db.Decimal(19, 4)
+  isRebatable Boolean      @map("is_rebatable")
+  /// Ledger account the amount was posted to (a tax account, or the line's own account when it is cost).
+  accountId   String       @map("account_id") @db.Uuid
+  taxDate     DateTime     @map("tax_date") @db.Date
+
+  company  Company  @relation(fields: [companyId], references: [id])
+  document Document @relation(fields: [companyId, documentId], references: [companyId, id], onDelete: Cascade, onUpdate: Restrict)
+  taxCode  TaxCode  @relation(fields: [companyId, taxCodeId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  account  Account  @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([documentId, lineNo, component])
+  @@index([companyId, taxDate])
+  @@map("document_tax_lines")
 }

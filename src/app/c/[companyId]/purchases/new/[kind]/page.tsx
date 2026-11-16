@@ -69,7 +69,7 @@ export default async function NewPurchaseDocPage({
         canEdit
         initial={{
           vendorId, date: today, docNo: "", termsId: k.type === "BILL" ? (vendor?.termsId ?? "") : "",
-          dueDate: k.type === "BILL" ? today : "", paymentAccountId: "", paymentMethod: "", referenceNo: "", memo: "", lines: [],
+          dueDate: k.type === "BILL" ? today : "", paymentAccountId: "", paymentMethod: "", referenceNo: "", memo: "", priceMode: "", lines: [],
         }}
       />
     );

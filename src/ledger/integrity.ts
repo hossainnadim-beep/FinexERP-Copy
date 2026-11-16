@@ -5,6 +5,7 @@ import { parseISODate, type ISODate } from "./dates";
 import { Decimal, ZERO } from "./money";
 import { reconcilePayables, type PayablesReconciliation } from "./payables";
 import { reconcileReceivables, type ReceivablesReconciliation } from "./subledger";
+import { verifyTaxPostings, type TaxPostingsCheck } from "./tax";
 
 /**
  * Ledger integrity checks (CLAUDE.md C2, C3).
@@ -65,6 +66,8 @@ export interface IntegrityResult {
   undepositedFunds: UndepositedReconciliation;
   /** Finished bank reconciliations still tie to their statements (E2). */
   bankReconciliations: BankReconciliationCheck;
+  /** Tax accounts agree with the tax lines of the documents that posted to them (Phase 6, only when tax is used). */
+  taxPostings: TaxPostingsCheck;
 }
 
 export class IntegrityError extends AppError {
@@ -178,6 +181,7 @@ export async function verifyAccountingEquationTx(tx: Tx, companyId: string, asOf
   const payables = await reconcilePayables(tx, companyId, asOf);
   const undepositedFunds = await reconcileUndepositedFunds(tx, companyId, asOf);
   const bankReconciliations = await verifyBankReconciliations(tx, companyId);
+  const taxPostings = await verifyTaxPostings(tx, companyId, asOf);
   const tbDifference = tbDebits.minus(tbCredits);
   return {
     asOf,
@@ -191,11 +195,13 @@ export async function verifyAccountingEquationTx(tx: Tx, companyId: string, asOf
       payables.mismatches.length === 0 &&
       payables.balanceIssues.length === 0 &&
       new Decimal(undepositedFunds.difference).isZero() &&
-      bankReconciliations.issues.length === 0,
+      bankReconciliations.issues.length === 0 &&
+      taxPostings.issues.length === 0,
     receivables,
     payables,
     undepositedFunds,
     bankReconciliations,
+    taxPostings,
     assets: assets.toFixed(2),
     liabilities: liabilities.toFixed(2),
     equity: equity.toFixed(2),

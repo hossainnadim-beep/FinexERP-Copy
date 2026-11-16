@@ -79,7 +79,10 @@ export async function getSalesDocument(actor: Actor, id: string) {
       memo: d.memo,
       total: money(d.total),
       balance: money(d.balance),
+      /** Tax summary; priceMode is null when no tax applies to the document. */
+      tax: { priceMode: d.taxPriceMode, vat: money(d.taxTotal), sd: money(d.sdTotal), net: money(d.total.minus(d.taxTotal).minus(d.sdTotal)) },
       lines: d.lines.map((l) => ({
+        taxCodeId: l.taxCodeId ?? "",
         itemId: l.itemId!,
         itemName: l.item?.name ?? "",
         description: l.description ?? "",

@@ -38,6 +38,7 @@ export default async function PurchaseDocPage({
   const data = await loadPurchaseFormData(actor, {
     vendorId: d.vendorId,
     accountIds: [...d.lines.map((l) => l.accountId), ...(d.paymentAccountId ? [d.paymentAccountId] : [])],
+    taxCodeIds: d.lines.map((l) => l.taxCodeId),
   });
   const { company } = data;
   const canEdit = can(actor.role, "purchases.manage");
@@ -91,8 +92,8 @@ export default async function PurchaseDocPage({
         lockedReason={isVoid ? "void" : null}
         initial={{
           vendorId: d.vendorId ?? "", date: d.date, docNo: d.docNo, dueDate: d.dueDate ?? "", termsId: d.termsId ?? "",
-          paymentAccountId: d.paymentAccountId ?? "", paymentMethod: d.paymentMethod ?? "", referenceNo: d.referenceNo ?? "", memo: d.memo ?? "",
-          lines: d.lines.map((l) => ({ accountId: l.accountId, description: l.description, amount: l.amount })),
+          paymentAccountId: d.paymentAccountId ?? "", paymentMethod: d.paymentMethod ?? "", referenceNo: d.referenceNo ?? "", memo: d.memo ?? "", priceMode: d.tax.priceMode ?? "",
+          lines: d.lines.map((l) => ({ accountId: l.accountId, description: l.description, amount: l.amount, taxCodeId: l.taxCodeId, rebatable: l.rebatable })),
         }}
       />
     );

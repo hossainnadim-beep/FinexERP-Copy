@@ -153,6 +153,19 @@ export function IntegrityPanel({
         )}
       </div>
 
+      {result.taxPostings.issues.length > 0 ? (
+        <div className="rounded-lg border bg-card p-4 text-sm" data-testid="tax-postings-check">
+          <h3 className="mb-2 font-medium">Tax accounts do not agree with the tax lines</h3>
+          <ul className="grid gap-1 text-destructive">
+            {result.taxPostings.issues.map((d) => (
+              <li key={`${d.documentId}-${d.problem}`}>
+                <Link className="underline" href={docHref(d.documentType, d.documentId)}>{d.documentType.toLowerCase()} {d.docNo}</Link>: {d.problem}.
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       {result.unbalancedEntries.length > 0 ? (
         <div className="rounded-lg border bg-card p-4 text-sm">
           <h3 className="mb-2 font-medium">Entries causing the difference</h3>

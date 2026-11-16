@@ -503,8 +503,8 @@ Available only when the Mushak forms switch is ON.
   Not built: cash back on deposits, PDF/QIF, bank APIs, foreign-currency bank
   accounts (Phase 8), cash-basis assertions for deposits/transfers (Phase 7),
   bank-specific CSV presets (waiting for sample statements).
-- Phase 6 (Tax) step 1 of 5: BUILT on 16/11/2026, awaiting my check before
-  step 2. 286 Vitest tests and 41 Playwright flows pass. Plan approved with
+- Phase 6 (Tax) step 1 of 5: BUILT, committed and pushed on 16/11/2026
+  (362ea01). 286 Vitest tests and 41 Playwright flows pass. Plan approved with
   the recommended defaults for the 10 open questions (no built-in rates,
   non-rebatable VAT goes into the line's own account, SD on purchases is cost,
   VAT settlement via VAT Current Account, VDS on payment only, VAT in BDT at
@@ -516,3 +516,19 @@ Available only when the Mushak forms switch is ON.
   rate lookup by date, set-up screens under Tax (visible only once VAT has been
   switched on), permissions `tax.view` / `tax.manage`. Nothing posts tax yet.
   Next: step 2, VAT on invoices, credit notes, bills and vendor credits.
+- Phase 6 (Tax) step 2 of 5: BUILT on 16/11/2026, not committed, awaiting my
+  check before step 3. 314 Vitest tests and 44 Playwright flows pass (two
+  unrelated flows timed out once in a full run, then all passed: dev-server
+  compile timing, as noted for Phase 5). Built: VAT and SD on invoices, credit
+  notes, sales receipts, estimates, bills, expenses, cheques and vendor
+  credits; optional per line ("No VAT"); tax-exclusive and tax-inclusive
+  pricing; rate taken from the document date; table `document_tax_lines`
+  (one row per line and component, with a rate snapshot and sign) rebuilt on
+  edit; posting per section L2 (Cr Output VAT Payable / SD Payable on sales;
+  Dr Input VAT Receivable for rebatable VAT on purchases; non-rebatable VAT
+  and SD added to the line's own account); tax columns, price-mode choice and
+  live totals on the forms, shown only when VAT is on; a tax check inside the
+  integrity check (tax accounts = tax lines, per document). With VAT off
+  nothing changed for any existing flow. Not built: AT at import (its base
+  amount is still undefined, question below), cash-basis assertions for tax
+  lines (Phase 7), VDS/TDS (step 3), settlement and challans (step 4), Mushak (step 5).

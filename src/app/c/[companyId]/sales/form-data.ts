@@ -6,16 +6,18 @@ import { listAccounts } from "@/modules/accounts/service";
 import { getCompany } from "@/modules/companies/service";
 import { listCustomers, listPaymentTerms } from "@/modules/sales/customers";
 import { listItems } from "@/modules/sales/items";
+import { loadTaxFormData } from "@/modules/tax/form-data";
 
 /** Lists every sales form needs. Inactive records already used by a document are kept selectable. */
-export async function loadSalesFormData(actor: Actor, keep: { customerId?: string | null; itemIds?: string[]; accountId?: string | null } = {}) {
-  const [company, customers, items, terms, accounts, closing] = await Promise.all([
+export async function loadSalesFormData(actor: Actor, keep: { customerId?: string | null; itemIds?: string[]; accountId?: string | null; taxCodeIds?: string[] } = {}) {
+  const [company, customers, items, terms, accounts, closing, tax] = await Promise.all([
     getCompany(actor),
     listCustomers(actor, { includeInactive: true }),
     listItems(actor, { includeInactive: true }),
     listPaymentTerms(actor),
     listAccounts(actor, { includeInactive: true }),
     getClosingSettings(actor),
+    loadTaxFormData(actor, "SALES", keep.taxCodeIds),
   ]);
   const keepItems = new Set(keep.itemIds ?? []);
   const moneyAccounts = accounts.filter(
@@ -24,6 +26,7 @@ export async function loadSalesFormData(actor: Actor, keep: { customerId?: strin
   return {
     company,
     closingDate: closing.closingDate,
+    tax,
     paymentMethods: getPack(company.countryPack).paymentMethods,
     customers: customers
       .filter((c) => c.isActive || c.id === keep.customerId)

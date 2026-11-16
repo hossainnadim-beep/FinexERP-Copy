@@ -68,6 +68,8 @@ export async function saveSalesDocAction(
       billingAddress: text(form, "billingAddress"),
       message: text(form, "message"),
       memo: text(form, "memo"),
+      // Blank when the company does not use tax: the service then ignores it.
+      priceMode: (text(form, "priceMode") || null) as "EXCLUSIVE" | "INCLUSIVE" | null,
       // Validated by the service (zod); the cast only describes the expected shape.
       lines: json<SalesLineInput>(form, "lines"),
       closingOverride: closingOverride(form),

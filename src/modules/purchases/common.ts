@@ -22,6 +22,10 @@ export const purchaseLineSchema = z.object({
   accountId: z.uuid("Choose an account on every line"),
   description: z.string().trim().max(1000).optional(),
   amount: z.string().trim().min(1, "Enter an amount on every line"),
+  /** Optional tax code (L0.2): blank = "No VAT". Only accepted while VAT is on. */
+  taxCodeId: z.uuid().nullish(),
+  /** Is the VAT on this line rebatable (L2)? Blank = the tax code's default. */
+  rebatable: z.boolean().nullish(),
 });
 export type PurchaseLineInput = z.input<typeof purchaseLineSchema>;
 
@@ -30,6 +34,8 @@ export interface BuiltPurchaseLine {
   accountLabel: string;
   description: string | null;
   amount: Decimal;
+  taxCodeId: string | null;
+  rebatable: boolean | null;
 }
 
 /**
@@ -59,7 +65,10 @@ export async function buildPurchaseLines(
     }
     const amount = parseAmount(l.amount, { maxDecimals: dp, label: `${n} amount` });
     if (amount.isZero()) throw validation(`${n}: the amount must be greater than zero.`);
-    return { accountId: a.id, accountLabel: `${a.code} ${a.name}`, description: l.description?.trim() || null, amount };
+    return {
+      accountId: a.id, accountLabel: `${a.code} ${a.name}`, description: l.description?.trim() || null, amount,
+      taxCodeId: l.taxCodeId ?? null, rebatable: l.taxCodeId ? (l.rebatable ?? null) : null,
+    };
   });
   const total = sum(built.map((l) => l.amount));
   if (!total.greaterThan(0)) throw validation("The total must be greater than zero.");
@@ -72,6 +81,7 @@ export async function writePurchaseLines(tx: Tx, companyId: string, documentId: 
     data: lines.map((l, i) => ({
       companyId, documentId, lineNo: i + 1, itemId: null, accountId: l.accountId,
       description: l.description, quantity: 1, unitPrice: l.amount, amount: l.amount,
+      taxCodeId: l.taxCodeId, taxRebatable: l.rebatable,
     })),
   });
 }
@@ -122,9 +132,11 @@ export async function purchaseSnapshot(tx: Tx, documentId: string) {
     ...(doc.depositAccount ? { paidFrom: `${doc.depositAccount.code} ${doc.depositAccount.name}` } : {}),
     ...(doc.referenceNo ? { referenceNo: doc.referenceNo } : {}),
     total: money(doc.total),
+    ...(doc.taxPriceMode ? { taxPriceMode: doc.taxPriceMode, vat: money(doc.taxTotal), sd: money(doc.sdTotal) } : {}),
     ...(doc.memo ? { memo: doc.memo } : {}),
     lines: doc.lines.map((l) => ({
       account: `${l.account.code} ${l.account.name}`,
+      ...(l.taxCodeId ? { taxCodeId: l.taxCodeId, rebatable: l.taxRebatable } : {}),
       ...(l.description ? { description: l.description } : {}),
       amount: money(l.amount),
     })),

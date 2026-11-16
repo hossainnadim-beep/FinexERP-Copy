@@ -37,7 +37,7 @@ export default async function SalesDocPage({
     if (e instanceof AppError && e.code === "NOT_FOUND") notFound();
     throw e;
   });
-  const data = await loadSalesFormData(actor, { customerId: d.customerId, itemIds: d.lines.map((l) => l.itemId), accountId: d.depositAccountId });
+  const data = await loadSalesFormData(actor, { customerId: d.customerId, itemIds: d.lines.map((l) => l.itemId), accountId: d.depositAccountId, taxCodeIds: d.lines.map((l) => l.taxCodeId) });
   const { company } = data;
   const canEdit = can(actor.role, "sales.manage");
   const isVoid = d.status === "VOID";
@@ -110,8 +110,8 @@ export default async function SalesDocPage({
         initial={{
           customerId: d.customerId ?? "", date: d.date, docNo: d.docNo, dueDate: d.dueDate ?? "", termsId: d.termsId ?? "",
           depositAccountId: d.depositAccountId ?? "", paymentMethod: d.paymentMethod ?? "", referenceNo: d.referenceNo ?? "",
-          billingAddress: d.billingAddress ?? "", message: d.message ?? "", memo: d.memo ?? "",
-          lines: d.lines.map((l) => ({ itemId: l.itemId, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice })),
+          billingAddress: d.billingAddress ?? "", message: d.message ?? "", memo: d.memo ?? "", priceMode: d.tax.priceMode ?? "",
+          lines: d.lines.map((l) => ({ itemId: l.itemId, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, taxCodeId: l.taxCodeId })),
         }}
       />
     );

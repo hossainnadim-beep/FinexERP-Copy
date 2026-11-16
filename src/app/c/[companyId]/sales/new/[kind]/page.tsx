@@ -88,7 +88,7 @@ export default async function NewSalesDocPage({
           termsId: k.type === "INVOICE" ? (customer?.termsId ?? "") : "",
           dueDate: k.type === "INVOICE" ? today : "",
           depositAccountId: undeposited, paymentMethod: "", referenceNo: "",
-          billingAddress: customer?.billingAddress ?? "", message: "", memo: "", lines: [],
+          billingAddress: customer?.billingAddress ?? "", message: "", memo: "", priceMode: "", lines: [],
         }}
       />
     );

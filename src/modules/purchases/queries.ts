@@ -54,7 +54,9 @@ export async function getPurchaseDocument(actor: Actor, id: string) {
       vendorId: d.vendorId, vendorName: d.vendor?.name ?? null, termsId: d.termsId,
       paymentAccountId: d.depositAccountId, paymentMethod: d.paymentMethod, referenceNo: d.referenceNo, memo: d.memo,
       total: money(d.total), balance: money(d.balance),
+      tax: { priceMode: d.taxPriceMode, vat: money(d.taxTotal), sd: money(d.sdTotal), net: money(d.total.minus(d.taxTotal).minus(d.sdTotal)) },
       lines: d.lines.map((l) => ({
+        taxCodeId: l.taxCodeId ?? "", rebatable: l.taxRebatable ?? true,
         accountId: l.accountId, accountLabel: `${l.account.code} ${l.account.name}`,
         description: l.description ?? "", amount: money(l.amount),
       })),

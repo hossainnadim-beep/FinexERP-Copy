@@ -4,12 +4,13 @@ import { conflict, isUniqueViolation, validation } from "@/lib/errors";
 import { guardBankLocked } from "@/modules/banking/common";
 import { assertCan, type Actor } from "@/lib/rbac";
 import { addDays, parseISODate, toISODate } from "@/ledger/dates";
-import { sum } from "@/ledger/money";
+import { Decimal, sum } from "@/ledger/money";
 import { postTransaction, type ClosingOverrideInput, type PostingLine } from "@/ledger/postTransaction";
 import { reverseEntry } from "@/ledger/reverseEntry";
 import { nextDocNo } from "@/ledger/sequences";
 import { firstIssue } from "@/modules/auth/service";
 import { writeAudit } from "@/modules/audit/service";
+import { computeDocumentTax, taxPosting, writeTaxLines, type TaxedDocument, type TaxPosting } from "@/modules/tax/apply";
 import {
   assertPayFromAccount,
   buildPurchaseLines,
@@ -58,6 +59,8 @@ const purchaseDocSchema = z.object({
   /** Bill / vendor credit: the vendor's own number. Cheque: the cheque number. */
   referenceNo: optionalText(60),
   memo: optionalText(1000),
+  /** Tax pricing (only used when a line has a tax code); defaults to the company setting. */
+  priceMode: z.enum(["EXCLUSIVE", "INCLUSIVE"]).nullish(),
   lines: z.array(purchaseLineSchema).min(1, "Add at least one line").max(500),
   closingOverride: closingOverrideSchema,
 });
@@ -101,6 +104,18 @@ async function resolveHeader(tx: Tx, actor: Actor, type: PurchaseFormType, data:
   return { date, vendor, termsId, dueDate, paymentAccountId };
 }
 
+/** Optional VAT / SD (null = no tax applies; the document posts exactly as before Phase 6). */
+async function purchaseTax(tx: Tx, actor: Actor, data: ParsedDoc, date: string, currency: string, built: { lines: BuiltPurchaseLine[]; total: Decimal }, keepCodeIds?: Set<string>) {
+  const taxed = await computeDocumentTax(tx, actor.companyId, {
+    side: "PURCHASES", date, currency, priceMode: data.priceMode, keepCodeIds,
+    lines: built.lines.map((l) => ({ taxCodeId: l.taxCodeId, amount: l.amount, quantity: new Decimal(1), rebatable: l.rebatable })),
+  });
+  const posting = taxed ? await taxPosting(tx, actor.companyId, "PURCHASES", taxed) : null;
+  return { taxed, posting, total: taxed ? taxed.gross : built.total };
+}
+
+const taxColumns = (t: TaxedDocument | null) => ({ taxPriceMode: t?.priceMode ?? null, taxTotal: t?.vat ?? 0, sdTotal: t?.sd ?? 0 });
+
 async function postPurchaseEntry(
   tx: Tx,
   actor: Actor,
@@ -109,9 +124,16 @@ async function postPurchaseEntry(
   lines: BuiltPurchaseLine[],
   version: number,
   closingOverride: ClosingOverrideInput | null | undefined,
+  tax: { posting: TaxPosting | null; total: Decimal },
 ) {
-  const total = sum(lines.map((l) => l.amount));
-  const detail = lines.map((l) => ({ accountId: l.accountId, amount: l.amount, description: l.description }));
+  const total = tax.total;
+  // With tax: each line posts its net + SD (+ non-rebatable VAT) to its own account; rebatable VAT goes to Input VAT Receivable (L2).
+  const detail = [
+    ...lines.map((l, i) => ({ accountId: l.accountId, amount: tax.posting ? tax.posting.lineAmounts[i] : l.amount, description: l.description })),
+    ...(tax.posting && tax.posting.inputVat.greaterThan(0)
+      ? [{ accountId: tax.posting.accounts.inputVat!, amount: tax.posting.inputVat, description: "Input VAT" as string | null }]
+      : []),
+  ];
   let posting: PostingLine[];
   if (type === "BILL") {
     const ap = await systemAccountId(tx, actor.companyId, "ACCOUNTS_PAYABLE");
@@ -155,6 +177,7 @@ export async function createPurchaseDocumentTx(tx: Tx, actor: Actor, type: Purch
   const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
   const h = await resolveHeader(tx, actor, type, data);
   const built = await buildPurchaseLines(tx, actor.companyId, company.homeCurrency, data.lines);
+  const tax = await purchaseTax(tx, actor, data, h.date, company.homeCurrency, built);
   const docNo = data.docNo || (await nextDocNo(tx, actor.companyId, type));
   const doc = await tx.document.create({
     data: {
@@ -164,23 +187,27 @@ export async function createPurchaseDocumentTx(tx: Tx, actor: Actor, type: Purch
       depositAccountId: h.paymentAccountId,
       paymentMethod: type === "EXPENSE" || type === "CHEQUE" ? data.paymentMethod : null,
       referenceNo: data.referenceNo, memo: data.memo,
-      total: built.total, balance: hasApplications(type) ? built.total : 0, createdBy: actor.userId,
+      total: tax.total, ...taxColumns(tax.taxed), balance: hasApplications(type) ? tax.total : 0, createdBy: actor.userId,
     },
   });
   await writePurchaseLines(tx, actor.companyId, doc.id, built.lines);
+  await writeTaxLines(tx, {
+    companyId: actor.companyId, documentId: doc.id, date: h.date, side: "PURCHASES", sign: type === "VENDOR_CREDIT" ? -1 : 1,
+    taxed: tax.taxed, lineAccountIds: built.lines.map((l) => l.accountId), accounts: tax.posting?.accounts,
+  });
   const entry = await postPurchaseEntry(
     tx, actor, type,
     { id: doc.id, docNo, date: h.date, vendorId: doc.vendorId, vendorName: h.vendor?.name ?? null, paymentAccountId: h.paymentAccountId },
-    built.lines, 1, data.closingOverride,
+    built.lines, 1, data.closingOverride, tax,
   );
   await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
   await writeAudit(tx, {
     companyId: actor.companyId, userId: actor.userId, action: `${type.toLowerCase()}.create`,
     entityType: "document", entityId: doc.id,
-    summary: `Created ${DOC_LABEL[type].toLowerCase()} ${docNo}${h.vendor ? ` for ${h.vendor.name}` : ""}, total ${money(built.total)} (ledger entry ${entry.entryNo})`,
+    summary: `Created ${DOC_LABEL[type].toLowerCase()} ${docNo}${h.vendor ? ` for ${h.vendor.name}` : ""}, total ${money(tax.total)} (ledger entry ${entry.entryNo})`,
     newValue: await purchaseSnapshot(tx, doc.id),
   });
-  return { documentId: doc.id, docNo, entryNo: entry.entryNo, total: money(built.total) };
+  return { documentId: doc.id, docNo, entryNo: entry.entryNo, total: money(tax.total) };
 }
 
 export async function createPurchaseDocument(actor: Actor, type: PurchaseFormType, input: PurchaseDocInput) {
@@ -205,9 +232,10 @@ export async function updatePurchaseDocument(actor: Actor, type: PurchaseFormTyp
       if (apps.length > 0 && h.vendor?.id !== doc.vendorId) {
         throw validation(`Payments or credits are applied to this ${DOC_LABEL[type].toLowerCase()}, so its vendor cannot be changed.`);
       }
-      const oldLines = await tx.documentLine.findMany({ where: { documentId: id }, select: { accountId: true } });
+      const oldLines = await tx.documentLine.findMany({ where: { documentId: id }, select: { accountId: true, taxCodeId: true } });
       const built = await buildPurchaseLines(tx, actor.companyId, doc.currency, data.lines, new Set(oldLines.map((l) => l.accountId)));
-      if (built.total.lessThan(applied)) {
+      const tax = await purchaseTax(tx, actor, data, h.date, doc.currency, built, new Set(oldLines.map((l) => l.taxCodeId!).filter(Boolean)));
+      if (tax.total.lessThan(applied)) {
         throw validation(
           type === "BILL"
             ? `${money(applied)} has already been paid or credited against this bill, so its total cannot be less than that.`
@@ -229,17 +257,22 @@ export async function updatePurchaseDocument(actor: Actor, type: PurchaseFormTyp
           depositAccountId: h.paymentAccountId,
           paymentMethod: type === "EXPENSE" || type === "CHEQUE" ? data.paymentMethod : null,
           referenceNo: data.referenceNo, memo: data.memo,
-          total: built.total,
+          total: tax.total,
+          ...taxColumns(tax.taxed),
           // Set together with the total, so balance <= total holds at every step.
-          balance: hasApplications(type) ? built.total.minus(applied) : 0,
+          balance: hasApplications(type) ? tax.total.minus(applied) : 0,
           version,
         },
       });
       await writePurchaseLines(tx, actor.companyId, id, built.lines);
+      await writeTaxLines(tx, {
+        companyId: actor.companyId, documentId: id, date: h.date, side: "PURCHASES", sign: type === "VENDOR_CREDIT" ? -1 : 1,
+        taxed: tax.taxed, lineAccountIds: built.lines.map((l) => l.accountId), accounts: tax.posting?.accounts,
+      });
       const entry = await postPurchaseEntry(
         tx, actor, type,
         { id, docNo, date: h.date, vendorId: h.vendor?.id ?? null, vendorName: h.vendor?.name ?? null, paymentAccountId: h.paymentAccountId },
-        built.lines, version, data.closingOverride,
+        built.lines, version, data.closingOverride, tax,
       );
       await tx.document.update({ where: { id }, data: { currentJournalEntryId: entry.id } });
       if (apps.length > 0) {

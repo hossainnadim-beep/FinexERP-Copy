@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useActionState, useState } from "react";
 import { ClosingOverrideFields } from "@/components/closing-override";
 import { ActionForm, Field, FormMessage, NativeSelect, SubmitButton } from "@/components/form";
+import { TaxSummaryRows, useTaxPreview, type TaxFormData } from "@/components/tax-fields";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { addDaysISO, formatAmount, fromMinorUnits, toMinorUnits, type NumberFormat } from "@/lib/format";
@@ -17,6 +18,7 @@ export interface PurchaseFormLists {
   lineAccounts: { id: string; label: string }[];
   payFromAccounts: { id: string; label: string; creditCard: boolean }[];
   paymentMethods: string[];
+  tax: TaxFormData;
 }
 
 export interface PurchaseFormValues {
@@ -29,7 +31,9 @@ export interface PurchaseFormValues {
   paymentMethod: string;
   referenceNo: string;
   memo: string;
-  lines: { accountId: string; description: string; amount: string }[];
+  /** EXCLUSIVE / INCLUSIVE, or blank for the company default. */
+  priceMode: string;
+  lines: { accountId: string; description: string; amount: string; taxCodeId: string; rebatable: boolean }[];
 }
 
 interface Row {
@@ -37,6 +41,8 @@ interface Row {
   accountId: string;
   description: string;
   amount: string;
+  taxCodeId: string;
+  rebatable: boolean;
 }
 
 const TITLES: Record<PurchaseFormType, { save: string; date: string; vendorLabel: string; vendorOptional: boolean; reference: string }> = {
@@ -71,9 +77,11 @@ export function PurchaseDocForm({
   const [date, setDate] = useState(initial.date);
   const [termsId, setTermsId] = useState(initial.termsId);
   const [dueDate, setDueDate] = useState(initial.dueDate);
+  const tax = lists.tax;
+  const [priceMode, setPriceMode] = useState(initial.priceMode || tax.defaultPriceMode);
   const [rows, setRows] = useState<Row[]>(() => {
     const r = initial.lines.map((l, i) => ({ ...l, key: i }));
-    if (r.length === 0) r.push({ key: 0, accountId: "", description: "", amount: "" });
+    if (r.length === 0) r.push({ key: 0, accountId: "", description: "", amount: "", taxCodeId: "", rebatable: true });
     return r;
   });
   const [nextKey, setNextKey] = useState(rows.length);
@@ -96,7 +104,7 @@ export function PurchaseDocForm({
   };
   const update = (key: number, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   const addRow = () => {
-    setRows((rs) => [...rs, { key: nextKey, accountId: "", description: "", amount: "" }]);
+    setRows((rs) => [...rs, { key: nextKey, accountId: "", description: "", amount: "", taxCodeId: "", rebatable: true }]);
     setNextKey((k) => k + 1);
   };
 
@@ -106,7 +114,12 @@ export function PurchaseDocForm({
   const show = (v: bigint) => formatAmount(fromMinorUnits(v), numberFormat);
   const payload = rows
     .filter((r) => r.accountId || r.amount.trim() || r.description.trim())
-    .map(({ accountId, description, amount }) => ({ accountId, description, amount }));
+    .map(({ accountId, description, amount, taxCodeId, rebatable }) => ({ accountId, description, amount, taxCodeId: tax.show ? taxCodeId || null : null, rebatable: tax.show && taxCodeId ? rebatable : null }));
+  const preview = useTaxPreview({
+    companyId, enabled: tax.show, side: "PURCHASES", date, priceMode,
+    lines: rows.map((r) => ({ taxCodeId: r.taxCodeId, amount: r.amount.trim() === "" ? "0" : r.amount, rebatable: r.rebatable })),
+  });
+  const grossTotal = preview && !preview.error ? preview.totals.gross : null;
   const touchesClosed = !!closingDate && (date <= closingDate || (!!documentId && initial.date <= closingDate));
   const showOverride = !readOnly && (touchesClosed || state.code === "CLOSED_PERIOD");
 
@@ -114,6 +127,7 @@ export function PurchaseDocForm({
     <ActionForm action={action} className="grid gap-4">
       <FormMessage state={state} />
       <input type="hidden" name="lines" value={JSON.stringify(payload)} />
+      {tax.show ? <input type="hidden" name="priceMode" value={priceMode} /> : null}
       <fieldset disabled={readOnly} className="grid gap-4">
         <div className="grid max-w-5xl gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label={t.vendorLabel} htmlFor="vendorId" className="lg:col-span-2">
@@ -178,6 +192,8 @@ export function PurchaseDocForm({
                 <th className="min-w-64 px-2 py-2">Category (account)</th>
                 <th className="min-w-52 px-2 py-2">Description</th>
                 <th className="w-40 px-2 py-2 text-right">Amount ({currency})</th>
+                {tax.show ? <th className="w-44 px-2 py-2">Tax</th> : null}
+                {tax.show ? <th className="w-20 px-2 py-2" title="Input VAT can be claimed back">Rebatable</th> : null}
                 <th className="w-10" />
               </tr>
             </thead>
@@ -199,6 +215,20 @@ export function PurchaseDocForm({
                   <td className="px-2 py-1.5">
                     <Input aria-label={`Line ${i + 1} amount`} inputMode="decimal" className="text-right tabular-nums" value={r.amount} onChange={(e) => update(r.key, { amount: e.target.value })} />
                   </td>
+                  {tax.show ? (
+                    <>
+                      <td className="px-2 py-1.5">
+                        <NativeSelect aria-label={`Line ${i + 1} tax`} value={r.taxCodeId}
+                          onChange={(e) => update(r.key, { taxCodeId: e.target.value, rebatable: tax.codes.find((c) => c.id === e.target.value)?.rebatable ?? true })}>
+                          <option value="">No VAT</option>
+                          {tax.codes.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                        </NativeSelect>
+                      </td>
+                      <td className="px-2 py-1.5 text-center">
+                        {r.taxCodeId ? <input type="checkbox" aria-label={`Line ${i + 1} VAT rebatable`} checked={r.rebatable} onChange={(e) => update(r.key, { rebatable: e.target.checked })} /> : null}
+                      </td>
+                    </>
+                  ) : null}
                   <td className="px-1 py-1.5">
                     {!readOnly && rows.length > 1 ? (
                       <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove line ${i + 1}`} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}>×</Button>
@@ -208,13 +238,15 @@ export function PurchaseDocForm({
               ))}
             </tbody>
             <tfoot>
+              <TaxSummaryRows preview={preview} leadCols={3} trailCols={tax.show ? 3 : 1} numberFormat={numberFormat} />
               <tr className="border-t bg-muted/40 font-medium">
                 <td />
                 <td className="px-2 py-2">{!readOnly ? <Button type="button" variant="outline" size="sm" onClick={addRow}>Add line</Button> : null}</td>
                 <td className="px-2 py-2 text-right">
                   {invalid ? <span className="text-sm font-normal text-destructive">Amounts allow up to 2 decimals.</span> : "Total"}
                 </td>
-                <td className="px-4 py-2 text-right tabular-nums" data-testid="doc-total">{show(total)}</td>
+                <td className="px-4 py-2 text-right tabular-nums" data-testid="doc-total">{grossTotal ? formatAmount(grossTotal, numberFormat) : show(total)}</td>
+                {tax.show ? <><td /><td /></> : null}
                 <td />
               </tr>
             </tfoot>
@@ -222,6 +254,14 @@ export function PurchaseDocForm({
         </div>
 
         <div className="grid max-w-5xl gap-4 sm:grid-cols-2">
+          {tax.show ? (
+            <Field label="Amounts are" htmlFor="priceModeSelect" hint="Tax-inclusive: the amount you type already contains the tax.">
+              <NativeSelect id="priceModeSelect" value={priceMode} onChange={(e) => setPriceMode(e.target.value)}>
+                <option value="EXCLUSIVE">Exclusive of tax</option>
+                <option value="INCLUSIVE">Inclusive of tax</option>
+              </NativeSelect>
+            </Field>
+          ) : null}
           <Field label="Memo" htmlFor="memo" hint="Internal note.">
             <Input id="memo" name="memo" defaultValue={initial.memo} maxLength={1000} />
           </Field>

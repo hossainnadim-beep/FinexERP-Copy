@@ -23,6 +23,8 @@ export const salesLineSchema = z.object({
   description: z.string().trim().max(1000).optional(),
   quantity: z.string().trim().min(1, "Enter a quantity on every line"),
   unitPrice: z.string().trim().optional(),
+  /** Optional tax code (CLAUDE.md L0.2): leave blank for "No VAT". Only accepted while VAT is on. */
+  taxCodeId: z.uuid().nullish(),
 });
 export type SalesLineInput = z.input<typeof salesLineSchema>;
 
@@ -34,6 +36,7 @@ export interface BuiltLine {
   quantity: Decimal;
   unitPrice: Decimal;
   amount: Decimal;
+  taxCodeId: string | null;
 }
 
 export const DOC_LABEL: Record<string, string> = {
@@ -94,6 +97,7 @@ export async function buildLines(
       quantity,
       unitPrice,
       amount: roundTo(quantity.times(unitPrice), dp),
+      taxCodeId: l.taxCodeId ?? null,
     };
   });
   const total = sum(built.map((l) => l.amount));
@@ -115,6 +119,7 @@ export async function writeLines(tx: Tx, companyId: string, documentId: string, 
       quantity: l.quantity,
       unitPrice: l.unitPrice,
       amount: l.amount,
+      taxCodeId: l.taxCodeId,
     })),
   });
 }
@@ -182,9 +187,11 @@ export async function snapshot(tx: Tx, documentId: string) {
     customer: doc.customer?.name ?? null,
     ...(doc.depositAccount ? { account: `${doc.depositAccount.code} ${doc.depositAccount.name}` } : {}),
     total: money(doc.total),
+    ...(doc.taxPriceMode ? { taxPriceMode: doc.taxPriceMode, vat: money(doc.taxTotal), sd: money(doc.sdTotal) } : {}),
     ...(doc.memo ? { memo: doc.memo } : {}),
     lines: doc.lines.map((l) => ({
       item: l.item?.name ?? null,
+      ...(l.taxCodeId ? { taxCodeId: l.taxCodeId } : {}),
       ...(l.description ? { description: l.description } : {}),
       quantity: l.quantity.toFixed(),
       rate: l.unitPrice.toFixed(),
