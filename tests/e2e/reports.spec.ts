@@ -226,3 +226,50 @@ test("Statement of Cash Flows: indirect and direct methods tie to the cash in th
   await cf.getByTestId("cf-account-receiptsFromCustomers-4000").getByRole("link", { name: "Sales" }).click();
   await expect(page).toHaveURL(/reports\/general-ledger\?from=2025-07-01&to=2026-06-30&account=/);
 });
+
+test("list reports and saved reports: Journal, Transaction Detail, Sales by Customer, save and reopen on the cash basis", async ({ page }) => {
+  await login(page);
+  // Journal for the new fiscal year: the August sale and the unpaid September invoice.
+  await page.goto(`${base}/reports/journal?from=2026-07-01&to=2026-09-30&basis=ACCRUAL`);
+  await expect(page.getByTestId("report-basis")).toHaveText("Accrual basis");
+  await expect(page.getByTestId("journal-total-debit")).toHaveText("70,000.00");
+  await expect(page.getByTestId("journal-total-credit")).toHaveText("70,000.00");
+  await expect(page.getByTestId("journal-report")).toContainText("Jamuna Stores");
+
+  await page.goto(`${base}/reports/transaction-detail?from=2026-07-01&to=2026-09-30&basis=ACCRUAL`);
+  await expect(page.getByTestId("td-4100")).toContainText("20,000.00");
+  await page.getByTestId("td-4100").getByRole("link", { name: "Invoice 1" }).click();
+  await expect(page.getByRole("heading", { name: "Invoice 1", exact: true })).toBeVisible(); // drill-down to the source document
+
+  // Sales by Customer: accrual counts the unpaid invoice, cash does not.
+  await page.goto(base);
+  await page.getByRole("link", { name: "Sales by customer" }).click();
+  await page.getByLabel("From", { exact: true }).fill("2026-09-01");
+  await page.getByLabel("To", { exact: true }).fill("2026-09-30");
+  await page.getByLabel("Accounting method").selectOption("ACCRUAL");
+  await page.getByRole("button", { name: "Run report" }).click();
+  await expect(page.getByTestId("summary-Jamuna Stores")).toContainText("20,000.00");
+  await expect(page.getByTestId("summary-total")).toHaveText("20,000.00");
+  await page.getByLabel("Accounting method").selectOption("CASH");
+  await page.getByRole("button", { name: "Run report" }).click();
+  await expect(page.getByTestId("report-basis")).toHaveText("Cash basis");
+  await expect(page.getByText("Nothing in this period.")).toBeVisible();
+
+  // Save the customisation (the basis is saved; the dates are not) and reopen it.
+  await page.getByText("Save customisation").click();
+  await page.getByLabel("Name of saved report").fill("Cash sales by customer");
+  await page.getByRole("button", { name: "Save report" }).click();
+  await expect(page.getByTestId("save-report")).toContainText('Saved as "Cash sales by customer"');
+  await page.getByRole("link", { name: "Saved reports" }).click();
+  const saved = page.getByTestId("saved-Cash sales by customer");
+  await expect(saved).toContainText("Sales by Customer Summary");
+  await expect(saved).toContainText("Current");
+  await expect(saved).toContainText("Only me");
+  await saved.getByRole("link", { name: "Cash sales by customer" }).click();
+  await expect(page).toHaveURL(/reports\/sales-by-customer\?basis=CASH$/);
+  await expect(page.getByTestId("report-basis")).toHaveText("Cash basis");
+
+  await page.getByRole("link", { name: "Saved reports" }).click();
+  await page.getByTestId("saved-Cash sales by customer").getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText("No saved reports yet.")).toBeVisible();
+});

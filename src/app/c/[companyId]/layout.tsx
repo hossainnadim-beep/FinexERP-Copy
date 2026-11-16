@@ -61,10 +61,15 @@ export default async function CompanyLayout({
             </>
           ) : null}
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Reports</div>
+          <NavLink href={`${base}/reports/saved`}>Saved reports</NavLink>
           <NavLink href={`${base}/reports/profit-and-loss`}>Profit and Loss</NavLink>
           <NavLink href={`${base}/reports/balance-sheet`}>Balance Sheet</NavLink>
           <NavLink href={`${base}/reports/trial-balance`}>Trial Balance</NavLink>
           <NavLink href={`${base}/reports/general-ledger`}>General Ledger</NavLink>
+          <NavLink href={`${base}/reports/journal`}>Journal</NavLink>
+          <NavLink href={`${base}/reports/transaction-detail`}>Transaction detail</NavLink>
+          <NavLink href={`${base}/reports/sales-by-customer`}>Sales by customer</NavLink>
+          <NavLink href={`${base}/reports/expenses-by-vendor`}>Expenses by vendor</NavLink>
           <NavLink href={`${base}/reports/ar-ageing`}>A/R ageing</NavLink>
           <NavLink href={`${base}/reports/customer-balances`}>Customer balances</NavLink>
           <NavLink href={`${base}/reports/ap-ageing`}>A/P ageing</NavLink>

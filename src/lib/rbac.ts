@@ -27,6 +27,7 @@ export type Permission =
   | "journals.view"
   | "journals.manage"
   | "reports.view"
+  | "reports.manage"
   | "closing.manage"
   | "closing.override"
   | "integrity.view"
@@ -53,6 +54,8 @@ const GRANTS: Record<Permission, Role[]> = {
   "journals.view": ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"],
   "journals.manage": ["ADMIN", "ACCOUNTANT"],
   "reports.view": ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"],
+  // Share a saved report with the whole company, or delete one that somebody else shared.
+  "reports.manage": ["ADMIN", "ACCOUNTANT"],
   // Closing the books, and posting into a closed period, are Admin-only (I2).
   "closing.manage": ["ADMIN"],
   "closing.override": ["ADMIN"],

@@ -638,3 +638,23 @@ Available only when the Mushak forms switch is ON.
   Playwright flow typed the journal date before the form had loaded, so it
   sometimes posted on today's date; the date is now typed last and checked.
   The journal form itself still loses a date typed before it has loaded.
+- Phase 7 step 4: COMMITTED (edde901) and all commits up to it PUSHED on
+  17/11/2026 (origin/main = edde901), including the Phase 6 step 3 WIP commit.
+- Phase 7 step 5a (list reports and saved reports): BUILT on 17/11/2026, not
+  committed, awaiting my check. 389 Vitest tests pass, typecheck and lint
+  clean, all 51 Playwright flows pass in one run. Step 5 was split: 5a is
+  this, 5b is Excel / PDF export, the auditor pack and free-text policy
+  notes. Built: Journal, Transaction Detail by Account, Sales by Customer
+  Summary and Expenses by Vendor Summary, each with the Cash/Accrual toggle
+  and drill-down to the source document; saved reports ("Save customisation"
+  under the eight management reports, a Saved reports page, own or shared,
+  delete), which store settings only (accounting method, comparison,
+  account filter, and the dates only when "Keep these dates" is ticked).
+  New permission `reports.manage` (Admin, Accountant): share a saved report
+  or delete one shared by someone else. Database: migration
+  `20261119110000_phase7_saved_reports` adds `saved_reports` (tenant
+  isolated). Not built: Sales by Product/Service Summary (journal lines do
+  not carry the item yet; moved to step 6 with class and location); saving
+  is not offered on the IFRS statement pages; the summaries count sales and
+  purchase documents only, so income posted by manual journal and unapplied
+  cash payments are not in them.

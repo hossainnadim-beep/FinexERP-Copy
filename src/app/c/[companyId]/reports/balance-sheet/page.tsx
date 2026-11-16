@@ -3,6 +3,8 @@ import { IntegrityPanel } from "@/components/integrity-panel";
 import { PageHeader } from "@/components/page-header";
 import { ReportHeader } from "@/components/report-header";
 import { AccountRows, BasisSelect, CashBasisNote, GroupBlock, HeadingRow, InterlinkPanel, StatementTable, TotalRow } from "@/components/reports/statement";
+import { SaveReport } from "@/components/reports/save-report";
+import { can } from "@/lib/rbac";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { IntegrityError } from "@/ledger/integrity";
@@ -117,6 +119,7 @@ export default async function BalanceSheetPage({
           <CashBasisNote basis={bs.basis} />
         </div>
       ) : null}
+      <SaveReport companyId={companyId} reportKey="balance-sheet" query={new URLSearchParams({ asOf, compare, basis }).toString()} canShare={can(actor.role, "reports.manage")} />
     </>
   );
 }

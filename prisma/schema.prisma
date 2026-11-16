@@ -353,6 +353,7 @@ model Company {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
+  savedReports          SavedReport[]
   documents             Document[]
   journalEntries        JournalEntry[]
   journalLines          JournalLine[]
@@ -1377,4 +1378,32 @@ model TaxCertificate {
   @@unique([companyId, id])
   @@unique([companyId, withholdingId])
   @@map("tax_certificates")
+}
+
+// ───────────────────────────── Saved reports (Phase 7 step 5) ─────────────────────────────
+
+/// A report customisation saved by a user (CLAUDE.md H2: the Cash/Accrual choice
+/// can be saved with a customised report). Stores settings only, never figures.
+model SavedReport {
+  id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String  @map("company_id") @db.Uuid
+  /// Which report, e.g. "profit-and-loss".
+  reportKey String  @map("report_key")
+  name      String
+  /// Report settings as query parameters: basis, comparative, account, and the dates when kept.
+  params    Json
+  /// False = open with the report's current default dates (fiscal year to date) instead of the saved ones.
+  keepDates Boolean @default(false) @map("keep_dates")
+  /// Shared with everyone in the company who can view reports.
+  isShared  Boolean @default(false) @map("is_shared")
+  createdBy String  @map("created_by") @db.Uuid
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, createdBy, reportKey, name])
+  @@index([companyId, reportKey])
+  @@map("saved_reports")
 }

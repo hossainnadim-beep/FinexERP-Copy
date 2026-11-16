@@ -3,6 +3,8 @@ import { IntegrityPanel } from "@/components/integrity-panel";
 import { PageHeader } from "@/components/page-header";
 import { ReportHeader } from "@/components/report-header";
 import { BasisSelect, CashBasisNote, GroupBlock, InterlinkPanel, StatementTable, TotalRow } from "@/components/reports/statement";
+import { SaveReport } from "@/components/reports/save-report";
+import { can } from "@/lib/rbac";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { fiscalYearStart } from "@/ledger/dates";
@@ -107,6 +109,7 @@ export default async function ProfitAndLossPage({
           <CashBasisNote basis={pl.basis} />
         </div>
       ) : null}
+      <SaveReport companyId={companyId} reportKey="profit-and-loss" query={new URLSearchParams({ from, to, compare, basis }).toString()} canShare={can(actor.role, "reports.manage")} />
     </>
   );
 }

@@ -3,6 +3,8 @@ import { IntegrityPanel } from "@/components/integrity-panel";
 import { PageHeader } from "@/components/page-header";
 import { ReportHeader } from "@/components/report-header";
 import { BasisSelect, CashBasisNote } from "@/components/reports/statement";
+import { SaveReport } from "@/components/reports/save-report";
+import { can } from "@/lib/rbac";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { IntegrityError } from "@/ledger/integrity";
@@ -112,6 +114,7 @@ export default async function TrialBalancePage({
           <CashBasisNote basis={tb.basis} />
         </div>
       ) : null}
+      <SaveReport companyId={companyId} reportKey="trial-balance" query={new URLSearchParams({ asOf, basis }).toString()} canShare={can(actor.role, "reports.manage")} />
     </>
   );
 }
