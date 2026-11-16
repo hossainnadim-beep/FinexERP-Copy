@@ -37,7 +37,9 @@ export type Permission =
   | "banking.view"
   | "banking.manage"
   | "banking.reconcile"
-  | "banking.rules";
+  | "banking.rules"
+  | "tax.view"
+  | "tax.manage";
 
 const GRANTS: Record<Permission, Role[]> = {
   "company.view": ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"],
@@ -67,6 +69,9 @@ const GRANTS: Record<Permission, Role[]> = {
   // Reconciling an account and writing bank rules are accountant-level work
   "banking.reconcile": ["ADMIN", "ACCOUNTANT"],
   "banking.rules": ["ADMIN", "ACCOUNTANT"],
+  "tax.view": ["ADMIN", "ACCOUNTANT", "STANDARD", "VIEW_ONLY"],
+  // Tax codes, rates and tax settings are set-up work, as in QBO.
+  "tax.manage": ["ADMIN", "ACCOUNTANT"],
 };
 
 /** Who is acting, in which company, with which role. Built only by `getActor()`. */

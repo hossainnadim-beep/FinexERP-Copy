@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { can, ROLE_LABELS } from "@/lib/rbac";
 import { requireActor } from "@/lib/session";
 import { getCompany } from "@/modules/companies/service";
+import { listFeatures } from "@/modules/features/service";
 import { logoutAction } from "../../(auth)/actions";
 
 export default async function CompanyLayout({
@@ -17,6 +18,8 @@ export default async function CompanyLayout({
   const { user, actor } = await requireActor(companyId);
   const company = await getCompany(actor);
   const base = `/c/${companyId}`;
+  // Tax is optional: the menu appears only once VAT has been switched on for this company.
+  const hasTax = (await listFeatures(actor)).some((f) => f.code === "VAT" && f.enabledFrom);
 
   return (
     <div className="flex min-h-screen">
@@ -47,6 +50,12 @@ export default async function CompanyLayout({
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Accounting</div>
           <NavLink href={`${base}/journals`}>Journal entries</NavLink>
           <NavLink href={`${base}/accounts`}>Chart of Accounts</NavLink>
+          {hasTax ? (
+            <>
+              <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Tax</div>
+              <NavLink href={`${base}/tax`}>Tax codes &amp; rates</NavLink>
+            </>
+          ) : null}
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Reports</div>
           <NavLink href={`${base}/reports/trial-balance`}>Trial Balance</NavLink>
           <NavLink href={`${base}/reports/general-ledger`}>General Ledger</NavLink>

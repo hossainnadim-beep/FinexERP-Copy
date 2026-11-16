@@ -146,6 +146,36 @@ enum RuleField {
   AMOUNT
 }
 
+enum TaxComponent {
+  VAT
+  SD // Supplementary Duty (calculated before VAT; VAT base includes SD — L2)
+}
+
+enum TaxCodeKind {
+  STANDARD
+  REDUCED
+  SPECIFIC
+  ZERO_RATED // exports: taxable at 0%, still reported on the return
+  EXEMPT
+  IMPORT
+}
+
+enum TaxScope {
+  SALES
+  PURCHASES
+  BOTH
+}
+
+enum TaxPriceMode {
+  EXCLUSIVE
+  INCLUSIVE
+}
+
+enum RateBasis {
+  PERCENT // rate is in percentage points: 15 means 15%
+  FIXED_PER_UNIT // rate is an amount per unit of quantity
+}
+
 enum RuleOp {
   CONTAINS
   NOT_CONTAINS
@@ -279,6 +309,9 @@ model Company {
   bankRules           BankRule[]
   reconciliations     Reconciliation[]
   reconciliationItems ReconciliationItem[]
+  taxSettings         TaxSettings?
+  taxCodes            TaxCode[]
+  taxRates            TaxRate[]
 
   organization Organization     @relation(fields: [organizationId], references: [id])
   memberships  Membership[]
@@ -1018,4 +1051,69 @@ model ReconciliationItem {
   @@unique([companyId, accountId, documentId])
   @@index([companyId, reconciliationId])
   @@map("reconciliation_items")
+}
+
+// ───────────────────────────── Tax engine (Phase 6, OPTIONAL — CLAUDE.md L) ─────────────────────────────
+
+/// Per-company tax settings. Exists only for companies that use a tax feature.
+model TaxSettings {
+  companyId String @id @map("company_id") @db.Uuid
+  /// Tax reporting basis is a SEPARATE setting from the accounting method (H8).
+  /// Cash-basis tax reporting is not built yet (waits for expected QBO figures, H10).
+  taxReportingBasis AccountingMethod @default(ACCRUAL) @map("tax_reporting_basis")
+  /// Default price mode offered on new documents; each document can override it.
+  defaultPriceMode  TaxPriceMode     @default(EXCLUSIVE) @map("default_price_mode")
+  updatedAt         DateTime         @updatedAt @map("updated_at") @db.Timestamptz
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@map("tax_settings")
+}
+
+/// A tax code the user picks on a line ("No VAT" = no code). Never deleted, only deactivated.
+model TaxCode {
+  id                  String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId           String      @map("company_id") @db.Uuid
+  code                String
+  name                String
+  kind                TaxCodeKind
+  scope               TaxScope    @default(BOTH)
+  /// Default for the "rebatable" flag on purchase lines (L2).
+  isRebatableDefault  Boolean     @default(true) @map("is_rebatable_default")
+  isActive            Boolean     @default(true) @map("is_active")
+  createdAt           DateTime    @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  company Company   @relation(fields: [companyId], references: [id])
+  rates   TaxRate[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, code])
+  @@map("tax_codes")
+}
+
+/// Effective-dated rate of one component of a tax code. Rates are configuration
+/// data (L, J3): never hard-coded. Ranges of one code + component never overlap
+/// (database trigger). Posted lines snapshot the rate they used.
+model TaxRate {
+  id            String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String       @map("company_id") @db.Uuid
+  taxCodeId     String       @map("tax_code_id") @db.Uuid
+  component     TaxComponent
+  basis         RateBasis    @default(PERCENT)
+  rate          Decimal      @db.Decimal(18, 8)
+  /// First day the rate applies (inclusive).
+  effectiveFrom DateTime     @map("effective_from") @db.Date
+  /// Last day the rate applies (inclusive). Null = open-ended.
+  effectiveTo   DateTime?    @map("effective_to") @db.Date
+  /// Section / SRO reference, free text. Optional.
+  legalRef      String?      @map("legal_ref")
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  company Company @relation(fields: [companyId], references: [id])
+  taxCode TaxCode @relation(fields: [companyId, taxCodeId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([companyId, id])
+  @@index([companyId, taxCodeId, component, effectiveFrom])
+  @@map("tax_rates")
 }

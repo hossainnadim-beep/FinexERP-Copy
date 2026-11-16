@@ -24,7 +24,7 @@ export default async function FeaturesPage({ params }: { params: Promise<{ compa
         description="All tax features are optional and off by default. A company can keep complete books with every switch off."
       />
       <div className="mb-4 max-w-3xl rounded-lg border border-amber-500/40 bg-amber-50 p-3 text-sm text-amber-900">
-        Tax calculation on transactions is built in Phase 6. Until then, switching a feature on only creates its ledger
+        Tax codes and rates can be set up now; calculation on invoices and bills is still being built in Phase 6. Until then, switching a feature on only creates its ledger
         accounts. Switching on never changes transactions already posted; switching off keeps the accounts and history.
       </div>
       {features.length === 0 ? (

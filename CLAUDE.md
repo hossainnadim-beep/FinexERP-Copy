@@ -503,3 +503,16 @@ Available only when the Mushak forms switch is ON.
   Not built: cash back on deposits, PDF/QIF, bank APIs, foreign-currency bank
   accounts (Phase 8), cash-basis assertions for deposits/transfers (Phase 7),
   bank-specific CSV presets (waiting for sample statements).
+- Phase 6 (Tax) step 1 of 5: BUILT on 16/11/2026, awaiting my check before
+  step 2. 286 Vitest tests and 41 Playwright flows pass. Plan approved with
+  the recommended defaults for the 10 open questions (no built-in rates,
+  non-rebatable VAT goes into the line's own account, SD on purchases is cost,
+  VAT settlement via VAT Current Account, VDS on payment only, VAT in BDT at
+  the transaction-date rate, accrual-only VAT return until I give QBO figures,
+  a payment with a certificate cannot be voided until the certificate is).
+  Built: tables `tax_settings`, `tax_codes`, effective-dated `tax_rates` (no
+  overlaps, enforced by a database trigger), pure calculation engine (SD before
+  VAT, VAT base includes SD, exclusive and inclusive pricing, per-unit amounts),
+  rate lookup by date, set-up screens under Tax (visible only once VAT has been
+  switched on), permissions `tax.view` / `tax.manage`. Nothing posts tax yet.
+  Next: step 2, VAT on invoices, credit notes, bills and vendor credits.
