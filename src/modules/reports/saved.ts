@@ -20,11 +20,12 @@ export const SAVEABLE_REPORTS = {
   "sales-by-customer": "Sales by Customer Summary",
   "sales-by-product": "Sales by Product/Service Summary",
   "expenses-by-vendor": "Expenses by Vendor Summary",
+  "budget-vs-actuals": "Budget vs Actuals",
 } as const;
 export type ReportKey = keyof typeof SAVEABLE_REPORTS;
 
 const DATE_PARAMS = ["from", "to", "asOf"];
-const OTHER_PARAMS = ["basis", "compare", "account"];
+const OTHER_PARAMS = ["basis", "compare", "account", "budgetId", "classId", "locationId"];
 
 const schema = z.object({
   reportKey: z.enum(Object.keys(SAVEABLE_REPORTS) as [ReportKey, ...ReportKey[]]),

@@ -689,3 +689,17 @@ Available only when the Mushak forms switch is ON.
      (open & overdue), Cash & Bank accounts breakdown, and quick action shortcuts.
   5. Audit log filters on `/settings/audit-log` by date range (from/to), user,
      action, and entity type.
+- Phase 7 step 7 (budgets and budget vs actuals variance report — Phase 7 COMPLETED):
+  BUILT on 28/11/2026. 421 Vitest tests pass (12 new tests in `budgets.test.ts` and
+  `budget-vs-actuals.test.ts`), typecheck and lint clean.
+  1. Budgets: `Budget` and `BudgetLine` models added to Prisma schema and migrated
+     (`20261119140000_phase7_budgets`) with RLS; services in `src/modules/budgets/service.ts`.
+  2. RBAC: `budgets.view` and `budgets.manage` permissions added.
+  3. Budget Grid UI: Interactive 12-month spreadsheet grid with Fill-Right, Clear, and
+     Copy from prior year P&L actuals (`/c/[companyId]/budgets/new` and `[budgetId]`).
+  4. Budget vs Actuals report (`/c/[companyId]/reports/budget-vs-actuals`): Actual,
+     Budget, Variance (`actual - budget` per decision Q12), % of Budget, Cash/Accrual
+     toggle, drill-down to General Ledger, and Excel/PDF export.
+  5. Saved reports integration (`budget-vs-actuals` in `saved.ts`) and navigation links
+     in layout under Accounting (Budgets) and Reports (Budget vs Actuals).
+  6. Phase 7 is now 100% complete across all 7 steps.

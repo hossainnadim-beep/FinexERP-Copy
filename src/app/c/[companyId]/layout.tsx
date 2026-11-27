@@ -52,6 +52,7 @@ export default async function CompanyLayout({
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Accounting</div>
           <NavLink href={`${base}/journals`}>Journal entries</NavLink>
           <NavLink href={`${base}/accounts`}>Chart of Accounts</NavLink>
+          {can(actor.role, "budgets.view") ? <NavLink href={`${base}/budgets`}>Budgets</NavLink> : null}
           {hasTax || hasWithholding ? (
             <>
               <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Tax</div>
@@ -63,6 +64,7 @@ export default async function CompanyLayout({
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Reports</div>
           <NavLink href={`${base}/reports/saved`}>Saved reports</NavLink>
           <NavLink href={`${base}/reports/profit-and-loss`}>Profit and Loss</NavLink>
+          <NavLink href={`${base}/reports/budget-vs-actuals`}>Budget vs Actuals</NavLink>
           <NavLink href={`${base}/reports/balance-sheet`}>Balance Sheet</NavLink>
           <NavLink href={`${base}/reports/trial-balance`}>Trial Balance</NavLink>
           <NavLink href={`${base}/reports/general-ledger`}>General Ledger</NavLink>

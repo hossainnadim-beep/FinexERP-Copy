@@ -36,6 +36,7 @@ function parseNum(val: string | number): number | string {
   if (typeof val === "number") return val;
   if (!val || val.trim() === "" || val === "-") return 0;
   const cleaned = val.replace(/,/g, "").trim();
+  if (cleaned.endsWith("%")) return cleaned;
   const n = parseFloat(cleaned);
   return isNaN(n) ? val : n;
 }

@@ -357,6 +357,8 @@ model Company {
   reportNotes           ReportNote[]
   classes               Class[]
   locations             Location[]
+  budgets               Budget[]
+  budgetLines           BudgetLine[]
   documents             Document[]
   journalEntries        JournalEntry[]
   journalLines          JournalLine[]
@@ -578,6 +580,7 @@ model Account {
   reconciliations       Reconciliation[]
   reconciliationItems   ReconciliationItem[]
   journalLines          JournalLine[]
+  budgetLines           BudgetLine[]
 
   @@unique([companyId, code])
   @@unique([companyId, id])
@@ -1466,6 +1469,7 @@ model Class {
   children      Class[]        @relation("ClassHierarchy")
   documentLines DocumentLine[]
   journalLines  JournalLine[]
+  budgets       Budget[]
 
   @@unique([companyId, id])
   @@unique([companyId, parentId, name])
@@ -1487,9 +1491,56 @@ model Location {
   documents     Document[]
   documentLines DocumentLine[]
   journalLines  JournalLine[]
+  budgets       Budget[]
 
   @@unique([companyId, id])
   @@unique([companyId, name])
   @@index([companyId, name])
   @@map("locations")
+}
+
+// ───────────────────────────── Budgets (Phase 7 step 7) ─────────────────────────────
+
+/// 12-month fiscal budgets for Profit & Loss accounts (CLAUDE.md / Phase 7 step 7).
+model Budget {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId  String   @map("company_id") @db.Uuid
+  name       String
+  fiscalYear Int      @map("fiscal_year")
+  classId    String?  @map("class_id") @db.Uuid
+  locationId String?  @map("location_id") @db.Uuid
+  createdBy  String   @map("created_by") @db.Uuid
+
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  company    Company       @relation(fields: [companyId], references: [id])
+  class      Class?        @relation(fields: [companyId, classId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  location   Location?     @relation(fields: [companyId, locationId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  lines      BudgetLine[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, fiscalYear, name])
+  @@index([companyId, fiscalYear])
+  @@map("budgets")
+}
+
+/// A budgeted amount for one account and one fiscal month (1..12).
+model BudgetLine {
+  id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String  @map("company_id") @db.Uuid
+  budgetId  String  @map("budget_id") @db.Uuid
+  accountId String  @map("account_id") @db.Uuid
+  /// Fiscal month offset 1..12 (1 = first month of fiscal year)
+  month     Int
+  amount    Decimal @default(0) @db.Decimal(19, 4)
+
+  company   Company @relation(fields: [companyId], references: [id])
+  budget    Budget  @relation(fields: [companyId, budgetId], references: [companyId, id], onDelete: Cascade, onUpdate: Restrict)
+  account   Account @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([companyId, id])
+  @@unique([budgetId, accountId, month])
+  @@index([companyId, budgetId])
+  @@map("budget_lines")
 }

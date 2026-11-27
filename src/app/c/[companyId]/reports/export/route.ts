@@ -16,6 +16,8 @@ import { getProfitAndLoss } from "@/reports/management/profit-and-loss";
 import { getApAgeing } from "@/reports/payables";
 import { getArAgeing } from "@/reports/receivables";
 import { getTrialBalance } from "@/reports/trial-balance";
+import { getBudgetVsActuals } from "@/reports/management/budget-vs-actuals";
+import { listBudgets } from "@/modules/budgets/service";
 
 export async function GET(
   request: NextRequest,
@@ -515,6 +517,144 @@ export async function GET(
           </thead>
           <tbody>
             ${data.rows.map((r) => `<tr class="${r.kind === 'heading' ? 'heading-row' : r.kind === 'total' ? 'total-row' : r.kind === 'subtotal' ? 'subtotal-row' : ''}"><td>${r.label}</td>${r.amounts.map((a) => `<td class="text-right">${a}</td>`).join("")}</tr>`).join("")}
+          </tbody>
+        </table>`;
+    }
+  } else if (report === "budget-vs-actuals") {
+    reportTitle = "Budget vs Actuals";
+    let bId = searchParams.get("budgetId");
+    if (!bId) {
+      const allBudgets = await listBudgets(actor);
+      if (allBudgets.length === 0) {
+        return NextResponse.json({ error: "No budgets found for this company." }, { status: 400 });
+      }
+      bId = allBudgets[0].id;
+    }
+    const data = await getBudgetVsActuals(actor, { budgetId: bId, from, to, basis });
+    const colLabels = ["Actual", "Budget", "Variance", "% of Budget"];
+    const groups: ExcelStatementGroup[] = [
+      {
+        title: data.income.label,
+        rows: data.income.rows.map((r) => ({
+          code: r.code,
+          name: r.name,
+          amounts: [r.actual, r.budget, r.variance, r.percentOfBudget],
+          depth: r.depth,
+        })),
+        totalLabel: "Total Income",
+        totalAmounts: [data.income.totalActual, data.income.totalBudget, data.income.totalVariance, data.income.totalPercentOfBudget],
+      },
+      {
+        title: data.costOfSales.label,
+        rows: data.costOfSales.rows.map((r) => ({
+          code: r.code,
+          name: r.name,
+          amounts: [r.actual, r.budget, r.variance, r.percentOfBudget],
+          depth: r.depth,
+        })),
+        totalLabel: "Total Cost of Sales",
+        totalAmounts: [data.costOfSales.totalActual, data.costOfSales.totalBudget, data.costOfSales.totalVariance, data.costOfSales.totalPercentOfBudget],
+      },
+      {
+        title: "",
+        rows: [{
+          name: "Gross Profit",
+          amounts: [data.grossProfit.actual, data.grossProfit.budget, data.grossProfit.variance, data.grossProfit.percentOfBudget],
+          isBold: true,
+        }],
+      },
+      {
+        title: data.expenses.label,
+        rows: data.expenses.rows.map((r) => ({
+          code: r.code,
+          name: r.name,
+          amounts: [r.actual, r.budget, r.variance, r.percentOfBudget],
+          depth: r.depth,
+        })),
+        totalLabel: "Total Expenses",
+        totalAmounts: [data.expenses.totalActual, data.expenses.totalBudget, data.expenses.totalVariance, data.expenses.totalPercentOfBudget],
+      },
+      {
+        title: "",
+        rows: [{
+          name: "Net Operating Income",
+          amounts: [data.netOperatingIncome.actual, data.netOperatingIncome.budget, data.netOperatingIncome.variance, data.netOperatingIncome.percentOfBudget],
+          isBold: true,
+        }],
+      },
+      {
+        title: data.otherIncome.label,
+        rows: data.otherIncome.rows.map((r) => ({
+          code: r.code,
+          name: r.name,
+          amounts: [r.actual, r.budget, r.variance, r.percentOfBudget],
+          depth: r.depth,
+        })),
+        totalLabel: "Total Other Income",
+        totalAmounts: [data.otherIncome.totalActual, data.otherIncome.totalBudget, data.otherIncome.totalVariance, data.otherIncome.totalPercentOfBudget],
+      },
+      {
+        title: data.otherExpenses.label,
+        rows: data.otherExpenses.rows.map((r) => ({
+          code: r.code,
+          name: r.name,
+          amounts: [r.actual, r.budget, r.variance, r.percentOfBudget],
+          depth: r.depth,
+        })),
+        totalLabel: "Total Other Expenses",
+        totalAmounts: [data.otherExpenses.totalActual, data.otherExpenses.totalBudget, data.otherExpenses.totalVariance, data.otherExpenses.totalPercentOfBudget],
+      },
+    ];
+
+    if (format === "excel") {
+      excelBuffer = await exportStatementToExcel(
+        {
+          companyName: company.name,
+          reportTitle: `Budget vs Actuals: ${data.budgetName}`,
+          periodLabel: `${from} to ${to}`,
+          basisLabel: `Accounting method: ${basis}`,
+        },
+        colLabels,
+        groups,
+        {
+          label: "Net Income",
+          amounts: [data.netIncome.actual, data.netIncome.budget, data.netIncome.variance, data.netIncome.percentOfBudget],
+        },
+      );
+    } else {
+      htmlContent = `
+        <table>
+          <thead>
+            <tr><th>Account</th>${colLabels.map((c) => `<th class="text-right">${c}</th>`).join("")}</tr>
+          </thead>
+          <tbody>
+            ${groups
+              .map(
+                (g) => `
+              ${g.title ? `<tr class="heading-row"><td colspan="5">${g.title}</td></tr>` : ""}
+              ${g.rows
+                .map(
+                  (r) => `
+                <tr class="${r.isBold ? "subtotal-row" : ""}">
+                  <td style="padding-left: ${(r.depth ?? 0) * 16}px;">${r.code ? `<span class="font-mono">[${r.code}]</span> ` : ""}${r.name}</td>
+                  ${r.amounts.map((a) => `<td class="text-right">${a}</td>`).join("")}
+                </tr>`,
+                )
+                .join("")}
+              ${
+                g.totalLabel
+                  ? `<tr class="total-row font-semibold"><td>${g.totalLabel}</td>${g.totalAmounts?.map((a) => `<td class="text-right">${a}</td>`).join("")}</tr>`
+                  : ""
+              }`,
+              )
+              .join("")}
+            <tr class="total-row font-bold">
+              <td>Net Income</td>
+              <td class="text-right">${data.netIncome.actual}</td>
+              <td class="text-right">${data.netIncome.budget}</td>
+              <td class="text-right">${data.netIncome.variance}</td>
+              <td class="text-right">${data.netIncome.percentOfBudget}</td>
+            </tr>
           </tbody>
         </table>`;
     }
