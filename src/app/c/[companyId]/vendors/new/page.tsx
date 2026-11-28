@@ -22,7 +22,7 @@ export default async function NewVendorPage({ params }: { params: Promise<{ comp
         isActive
         terms={terms}
         withholding={withholding}
-        initial={{ name: "", email: "", phone: "", address: "", notes: "", termsId: "", bin: "", tin: "", isVatRegistered: "", tdsCategoryId: "", vdsCategoryId: "", hasReturnProof: "yes" }}
+        initial={{ name: "", email: "", phone: "", address: "", notes: "", termsId: "", currency: "BDT", bin: "", tin: "", isVatRegistered: "", tdsCategoryId: "", vdsCategoryId: "", hasReturnProof: "yes" }}
       />
     </>
   );

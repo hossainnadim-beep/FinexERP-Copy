@@ -425,6 +425,7 @@ model Company {
   taxPeriodSettlements  TaxPeriodSettlement[]
   inventoryMovements    InventoryMovement[]
   inventoryLayers       InventoryLayer[]
+  exchangeRates         ExchangeRate[]
 
   organization Organization     @relation(fields: [organizationId], references: [id])
   memberships  Membership[]
@@ -646,7 +647,8 @@ model Customer {
   phone          String?
   billingAddress String? @map("billing_address")
   notes          String?
-  termsId        String? @map("terms_id") @db.Uuid
+  termsId        String?  @map("terms_id") @db.Uuid
+  currency       String?  @db.Char(3)
 
   // Registration details — optional at all times (L0.3, L1)
   bin                   String?
@@ -739,6 +741,7 @@ model Vendor {
   address String?
   notes   String?
   termsId String? @map("terms_id") @db.Uuid
+  currency String? @db.Char(3)
 
   // Registration details — optional at all times (L0.3, L1)
   bin             String?
@@ -1722,4 +1725,25 @@ model InventoryLayer {
   @@index([companyId, itemId, layerDate])
   @@index([companyId, itemId, remainingQuantity])
   @@map("inventory_layers")
+}
+
+// ───────────────────────── Phase 8B: Multi-Currency (IAS 21) ─────────────────────────
+
+/// Reference spot and period exchange rates between currencies.
+model ExchangeRate {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId    String   @map("company_id") @db.Uuid
+  fromCurrency String   @map("from_currency") @db.Char(3)
+  toCurrency   String   @map("to_currency") @db.Char(3)
+  rateDate     DateTime @map("rate_date") @db.Date
+  rate         Decimal  @db.Decimal(18, 8)
+  source       String   @default("MANUAL")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  company      Company  @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, id])
+  @@unique([companyId, fromCurrency, toCurrency, rateDate])
+  @@index([companyId, fromCurrency, toCurrency, rateDate])
+  @@map("exchange_rates")
 }

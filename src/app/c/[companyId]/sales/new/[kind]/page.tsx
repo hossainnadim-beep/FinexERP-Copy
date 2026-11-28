@@ -49,6 +49,8 @@ export default async function NewSalesDocPage({
           dateFormat={data.company.dateFormat}
           initial={{
             customerId, date: today, docNo: "", depositAccountId: undeposited, paymentMethod: "", referenceNo: "", memo: "",
+            currency: open.invoices.find((i) => i.id === sp.invoice)?.currency ?? (data.customers.find((c) => c.id === customerId)?.currency ?? data.company.homeCurrency),
+            exchangeRate: open.invoices.find((i) => i.id === sp.invoice)?.exchangeRate ?? "1.000000",
             amount: open.invoices.find((i) => i.id === sp.invoice)?.balance ?? "",
             // Coming from an invoice: pay it in full.
             applied: Object.fromEntries(open.invoices.filter((i) => i.id === sp.invoice).map((i) => [i.id, i.balance])),
@@ -87,6 +89,8 @@ export default async function NewSalesDocPage({
         canEdit
         initial={{
           customerId, date: today, docNo: "",
+          currency: customer?.currency ?? data.company.homeCurrency,
+          exchangeRate: "1.000000",
           termsId: k.type === "INVOICE" ? (customer?.termsId ?? "") : "",
           dueDate: k.type === "INVOICE" ? today : "",
           depositAccountId: undeposited, paymentMethod: "", referenceNo: "",

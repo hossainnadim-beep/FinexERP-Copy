@@ -19,7 +19,7 @@ export default async function NewCustomerPage({ params }: { params: Promise<{ co
         canEdit
         isActive
         terms={terms}
-        initial={{ name: "", email: "", phone: "", billingAddress: "", notes: "", termsId: "", bin: "", tin: "", isVatRegistered: "" }}
+        initial={{ name: "", email: "", phone: "", billingAddress: "", notes: "", termsId: "", currency: "BDT", bin: "", tin: "", isVatRegistered: "" }}
       />
     </>
   );

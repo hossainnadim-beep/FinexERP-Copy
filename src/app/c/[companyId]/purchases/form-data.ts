@@ -29,7 +29,7 @@ export async function loadPurchaseFormData(actor: Actor, keep: { vendorId?: stri
     paymentMethods: getPack(company.countryPack).paymentMethods,
     vendors: vendors
       .filter((v) => v.isActive || v.id === keep.vendorId)
-      .map((v) => ({ id: v.id, name: v.name, termsId: v.termsId, vdsCategoryId: v.vdsCategoryId ?? "", tdsCategoryId: v.tdsCategoryId ?? "" })),
+      .map((v) => ({ id: v.id, name: v.name, termsId: v.termsId, vdsCategoryId: v.vdsCategoryId ?? "", tdsCategoryId: v.tdsCategoryId ?? "", currency: v.currency ?? null })),
     terms: terms.map((t) => ({ id: t.id, name: t.name, dueDays: t.dueDays })),
     /** Lines may be coded to any account except the AR / AP control accounts. */
     lineAccounts: usable

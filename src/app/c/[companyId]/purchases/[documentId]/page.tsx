@@ -71,6 +71,8 @@ export default async function PurchaseDocPage({
         dateFormat={company.dateFormat}
         initial={{
           vendorId: d.vendorId!, date: d.date, docNo: d.docNo, amount: d.total, paymentAccountId: d.paymentAccountId ?? "",
+          currency: d.currency ?? company.homeCurrency,
+          exchangeRate: d.exchangeRate ?? "1.000000",
           paymentMethod: d.paymentMethod ?? "", referenceNo: d.referenceNo ?? "", memo: d.memo ?? "",
           applied: Object.fromEntries([...own.entries()].map(([id, a]) => [id, a.amount])),
           deductions: {
@@ -103,6 +105,8 @@ export default async function PurchaseDocPage({
         lockedReason={isVoid ? "void" : null}
         initial={{
           vendorId: d.vendorId ?? "", date: d.date, docNo: d.docNo, dueDate: d.dueDate ?? "", termsId: d.termsId ?? "",
+          currency: d.currency ?? company.homeCurrency,
+          exchangeRate: d.exchangeRate ?? "1.000000",
           paymentAccountId: d.paymentAccountId ?? "", paymentMethod: d.paymentMethod ?? "", referenceNo: d.referenceNo ?? "", memo: d.memo ?? "", priceMode: d.tax.priceMode ?? "",
           lines: d.lines.map((l) => ({ accountId: l.accountId, description: l.description, amount: l.amount, taxCodeId: l.taxCodeId, rebatable: l.rebatable })),
         }}

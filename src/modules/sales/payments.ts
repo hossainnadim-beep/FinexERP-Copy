@@ -4,12 +4,13 @@ import { conflict, isUniqueViolation, validation } from "@/lib/errors";
 import { guardBankLocked } from "@/modules/banking/common";
 import { assertCan, type Actor } from "@/lib/rbac";
 import { parseISODate, toISODate } from "@/ledger/dates";
-import { Decimal, parseAmount, sum, ZERO } from "@/ledger/money";
-import { checkClosingDate, postTransaction, type ClosingOverrideInput } from "@/ledger/postTransaction";
+import { Decimal, parseAmount, sum, ZERO, currencyDecimals } from "@/ledger/money";
+import { checkClosingDate, postTransaction, type ClosingOverrideInput, type PostingLine } from "@/ledger/postTransaction";
 import { reverseEntry } from "@/ledger/reverseEntry";
 import { nextDocNo } from "@/ledger/sequences";
 import { firstIssue } from "@/modules/auth/service";
 import { writeAudit } from "@/modules/audit/service";
+import { getExchangeRate } from "@/modules/currencies/rates";
 import {
   deductionAccounts, deductionInputSchema, deductionTotals, planSalesDeductions, recordDeductions, supersedeDeductions,
   type DeductionAccounts, type DeductionTotals, type PlannedDeduction,
@@ -47,6 +48,8 @@ const paymentSchema = z.object({
   docNo: z.string().trim().max(30).optional(),
   amount: money2("the amount received"),
   depositAccountId: z.uuid("Choose the account the money was deposited to"),
+  currency: z.string().trim().length(3).toUpperCase().optional(),
+  exchangeRate: z.string().trim().optional(),
   paymentMethod: optionalText(60),
   referenceNo: optionalText(60),
   memo: optionalText(1000),
@@ -126,6 +129,7 @@ async function validatePaymentApplications(
   customerId: string,
   wanted: Map<string, Decimal>,
   ownApplied: Map<string, Decimal>,
+  paymentCurrency?: string,
 ) {
   const invoices = wanted.size
     ? await tx.document.findMany({ where: { companyId, id: { in: [...wanted.keys()] } } })
@@ -135,6 +139,9 @@ async function validatePaymentApplications(
     if (!inv || inv.type !== "INVOICE") throw validation("Invoice not found.");
     if (inv.customerId !== customerId) throw validation(`Invoice ${inv.docNo} belongs to another customer.`);
     if (inv.status !== "POSTED") throw validation(`Invoice ${inv.docNo} is void.`);
+    if (paymentCurrency && inv.currency !== paymentCurrency) {
+      throw validation(`Invoice ${inv.docNo} is in ${inv.currency}; payment is in ${paymentCurrency}.`);
+    }
     const open = inv.balance.plus(ownApplied.get(invoiceId) ?? ZERO);
     if (amount.greaterThan(open)) {
       throw validation(`Invoice ${inv.docNo} has only ${money(open)} open; you applied ${money(amount)}.`);
@@ -146,10 +153,11 @@ async function validatePaymentApplications(
 async function postPayment(
   tx: Tx,
   actor: Actor,
-  doc: { id: string; docNo: string; date: string; customerId: string; customerName: string; depositAccountId: string; amount: Decimal },
+  doc: { id: string; docNo: string; date: string; currency: string; exchangeRate: Decimal; customerId: string; customerName: string; depositAccountId: string; amount: Decimal },
   version: number,
   closingOverride: ClosingOverrideInput | null | undefined,
   withheld: { totals: DeductionTotals; accounts: DeductionAccounts },
+  fxLines: PostingLine[] = [],
 ) {
   const ar = await systemAccountId(tx, actor.companyId, "ACCOUNTS_RECEIVABLE");
   const cash = doc.amount.minus(withheld.totals.total);
@@ -157,6 +165,8 @@ async function postPayment(
     actor,
     source: { type: "PAYMENT", id: doc.id, version },
     date: doc.date,
+    currency: doc.currency,
+    exchangeRate: doc.exchangeRate,
     memo: `Payment ${doc.docNo} – ${doc.customerName}`,
     lines: [
       // AR is credited in full; VDS and AIT the customer kept are assets until adjusted (L3, L4).
@@ -164,6 +174,7 @@ async function postPayment(
       ...(withheld.totals.vds.greaterThan(0) ? [{ accountId: withheld.accounts.vds!, debit: withheld.totals.vds, description: "VDS deducted by customer" }] : []),
       ...(withheld.totals.tds.greaterThan(0) ? [{ accountId: withheld.accounts.tds!, debit: withheld.totals.tds, description: "AIT deducted by customer" }] : []),
       { accountId: ar, credit: doc.amount, customerId: doc.customerId },
+      ...fxLines,
     ],
     closingOverride,
   });
@@ -215,22 +226,65 @@ export async function receivePayment(actor: Actor, input: PaymentInput) {
     withCompany(actor.companyId, async (tx) => {
       const customer = await loadCustomer(tx, actor.companyId, data.customerId);
       await assertMoneyAccount(tx, actor.companyId, data.depositAccountId, true);
-      const invoices = await validatePaymentApplications(tx, actor.companyId, customer.id, wanted, new Map());
       const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
-      const withheld = await planInvoiceDeductions(tx, actor, date, company.homeCurrency, invoices, wanted, data.deductions);
+      const home = company.homeCurrency;
+      const currency = (data.currency ?? customer.currency ?? home).toUpperCase();
+      let rate = new Decimal(1);
+      if (currency !== home) {
+        if (data.exchangeRate) {
+          rate = parseAmount(data.exchangeRate, { maxDecimals: 8, label: "Exchange rate" });
+          if (rate.lte(0)) throw validation("Exchange rate must be greater than zero.");
+        } else {
+          const foundRate = await getExchangeRate(tx, actor.companyId, currency, home, date);
+          if (!foundRate) throw validation(`No exchange rate found for ${currency} to ${home} on ${date}. Please enter an exchange rate.`);
+          rate = foundRate;
+        }
+      }
+      const invoices = await validatePaymentApplications(tx, actor.companyId, customer.id, wanted, new Map(), currency);
+      const withheld = await planInvoiceDeductions(tx, actor, date, currency, invoices, wanted, data.deductions);
+
+      const fxLines: PostingLine[] = [];
+      const ar = await systemAccountId(tx, actor.companyId, "ACCOUNTS_RECEIVABLE");
+      if (currency !== home) {
+        const fxAccountId = await systemAccountId(tx, actor.companyId, "FX_GAIN_LOSS");
+        const homeDp = currencyDecimals(home);
+        for (const inv of invoices) {
+          const applied = wanted.get(inv.id);
+          if (!applied || applied.isZero()) continue;
+          const invRate = new Decimal(inv.exchangeRate.toString());
+          if (invRate.equals(rate)) continue;
+          const deltaRate = rate.minus(invRate);
+          const homeDelta = applied.times(deltaRate).toDecimalPlaces(homeDp, Decimal.ROUND_HALF_UP);
+          if (homeDelta.isZero()) continue;
+
+          if (homeDelta.greaterThan(0)) {
+            fxLines.push(
+              { accountId: ar, homeDebit: homeDelta, customerId: customer.id, description: `Realized FX gain: ${inv.docNo}` },
+              { accountId: fxAccountId, homeCredit: homeDelta, description: `Realized FX gain: ${inv.docNo}` },
+            );
+          } else {
+            const absDelta = homeDelta.abs();
+            fxLines.push(
+              { accountId: ar, homeCredit: absDelta, customerId: customer.id, description: `Realized FX loss: ${inv.docNo}` },
+              { accountId: fxAccountId, homeDebit: absDelta, description: `Realized FX loss: ${inv.docNo}` },
+            );
+          }
+        }
+      }
+
       const docNo = data.docNo || (await nextDocNo(tx, actor.companyId, "PAYMENT"));
       const doc = await tx.document.create({
         data: {
           companyId: actor.companyId, type: "PAYMENT", docNo, docDate: parseISODate(date), status: "POSTED",
-          currency: company.homeCurrency, customerId: customer.id, depositAccountId: data.depositAccountId,
+          currency, exchangeRate: rate, customerId: customer.id, depositAccountId: data.depositAccountId,
           paymentMethod: data.paymentMethod, referenceNo: data.referenceNo, memo: data.memo,
           total: amount, balance: amount, withholdingTotal: withheld.totals.total, createdBy: actor.userId,
         },
       });
       const entry = await postPayment(
         tx, actor,
-        { id: doc.id, docNo, date, customerId: customer.id, customerName: customer.name, depositAccountId: data.depositAccountId, amount },
-        1, data.closingOverride, withheld,
+        { id: doc.id, docNo, date, currency, exchangeRate: rate, customerId: customer.id, customerName: customer.name, depositAccountId: data.depositAccountId, amount },
+        1, data.closingOverride, withheld, fxLines,
       );
       await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
       await recordDeductions(tx, actor, { paymentId: doc.id, version: 1, side: "SALES", date, partyId: customer.id, planned: withheld.planned });
@@ -275,12 +329,56 @@ export async function updatePayment(actor: Actor, id: string, input: PaymentInpu
       }
       const customer = await loadCustomer(tx, actor.companyId, data.customerId, doc.customerId);
       await assertMoneyAccount(tx, actor.companyId, data.depositAccountId, true);
+      const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
+      const home = company.homeCurrency;
+      const currency = (data.currency ?? doc.currency).toUpperCase();
+      let rate = doc.exchangeRate;
+      if (data.exchangeRate) {
+        rate = parseAmount(data.exchangeRate, { maxDecimals: 8, label: "Exchange rate" });
+        if (rate.lte(0)) throw validation("Exchange rate must be greater than zero.");
+      } else if (currency !== doc.currency) {
+        if (currency === home) {
+          rate = new Decimal(1);
+        } else {
+          const foundRate = await getExchangeRate(tx, actor.companyId, currency, home, date);
+          if (!foundRate) throw validation(`No exchange rate found for ${currency} to ${home} on ${date}. Please enter an exchange rate.`);
+          rate = foundRate;
+        }
+      }
       const own = new Map(invoiceApps.map((a) => [a.targetDocumentId, a.amount]));
       if (data.customerId !== doc.customerId) own.clear();
-      const invoices = await validatePaymentApplications(tx, actor.companyId, customer.id, wanted, own);
-      const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
-      const withheld = await planInvoiceDeductions(tx, actor, date, company.homeCurrency, invoices, wanted, data.deductions);
+      const invoices = await validatePaymentApplications(tx, actor.companyId, customer.id, wanted, own, currency);
+      const withheld = await planInvoiceDeductions(tx, actor, date, currency, invoices, wanted, data.deductions);
       await supersedeDeductions(tx, actor, id, "edit");
+
+      const fxLines: PostingLine[] = [];
+      const ar = await systemAccountId(tx, actor.companyId, "ACCOUNTS_RECEIVABLE");
+      if (currency !== home) {
+        const fxAccountId = await systemAccountId(tx, actor.companyId, "FX_GAIN_LOSS");
+        const homeDp = currencyDecimals(home);
+        for (const inv of invoices) {
+          const applied = wanted.get(inv.id);
+          if (!applied || applied.isZero()) continue;
+          const invRate = new Decimal(inv.exchangeRate.toString());
+          if (invRate.equals(rate)) continue;
+          const deltaRate = rate.minus(invRate);
+          const homeDelta = applied.times(deltaRate).toDecimalPlaces(homeDp, Decimal.ROUND_HALF_UP);
+          if (homeDelta.isZero()) continue;
+
+          if (homeDelta.greaterThan(0)) {
+            fxLines.push(
+              { accountId: ar, homeDebit: homeDelta, customerId: customer.id, description: `Realized FX gain: ${inv.docNo}` },
+              { accountId: fxAccountId, homeCredit: homeDelta, description: `Realized FX gain: ${inv.docNo}` },
+            );
+          } else {
+            const absDelta = homeDelta.abs();
+            fxLines.push(
+              { accountId: ar, homeCredit: absDelta, customerId: customer.id, description: `Realized FX loss: ${inv.docNo}` },
+              { accountId: fxAccountId, homeDebit: absDelta, description: `Realized FX loss: ${inv.docNo}` },
+            );
+          }
+        }
+      }
 
       const before = {
         date: toISODate(doc.docDate), amount: money(doc.total),
@@ -296,7 +394,7 @@ export async function updatePayment(actor: Actor, id: string, input: PaymentInpu
       await tx.document.update({
         where: { id },
         data: {
-          docNo, docDate: parseISODate(date), customerId: customer.id, depositAccountId: data.depositAccountId,
+          docNo, docDate: parseISODate(date), currency, exchangeRate: rate, customerId: customer.id, depositAccountId: data.depositAccountId,
           paymentMethod: data.paymentMethod, referenceNo: data.referenceNo, memo: data.memo, total: amount,
           balance: amount.minus(refunded), // invoice applications were removed above; re-added below
           withholdingTotal: withheld.totals.total,
@@ -305,8 +403,8 @@ export async function updatePayment(actor: Actor, id: string, input: PaymentInpu
       });
       const entry = await postPayment(
         tx, actor,
-        { id, docNo, date, customerId: customer.id, customerName: customer.name, depositAccountId: data.depositAccountId, amount },
-        version, data.closingOverride, withheld,
+        { id, docNo, date, currency, exchangeRate: rate, customerId: customer.id, customerName: customer.name, depositAccountId: data.depositAccountId, amount },
+        version, data.closingOverride, withheld, fxLines,
       );
       await tx.document.update({ where: { id }, data: { currentJournalEntryId: entry.id } });
       await recordDeductions(tx, actor, { paymentId: id, version, side: "SALES", date, partyId: customer.id, planned: withheld.planned });
@@ -353,13 +451,16 @@ export async function voidPayment(actor: Actor, id: string, closingOverride?: Cl
 // ───────────────────────── Apply credits ─────────────────────────
 
 /** Validate credits (unapplied payments / credit notes) of one customer. */
-async function loadCredits(tx: Tx, companyId: string, customerId: string, wanted: Map<string, Decimal>) {
+async function loadCredits(tx: Tx, companyId: string, customerId: string, wanted: Map<string, Decimal>, expectedCurrency?: string) {
   const credits = await tx.document.findMany({ where: { companyId, id: { in: [...wanted.keys()] } } });
   for (const [id, amount] of wanted) {
     const c = credits.find((d) => d.id === id);
     if (!c || (c.type !== "PAYMENT" && c.type !== "CREDIT_NOTE")) throw validation("Credit not found.");
     if (c.customerId !== customerId) throw validation(`${DOC_LABEL[c.type]} ${c.docNo} belongs to another customer.`);
     if (c.status !== "POSTED") throw validation(`${DOC_LABEL[c.type]} ${c.docNo} is void.`);
+    if (expectedCurrency && c.currency !== expectedCurrency) {
+      throw validation(`${DOC_LABEL[c.type]} ${c.docNo} is in ${c.currency}, but invoice is in ${expectedCurrency}.`);
+    }
     if (amount.greaterThan(c.balance)) {
       throw validation(`${DOC_LABEL[c.type]} ${c.docNo} has only ${money(c.balance)} available; you applied ${money(amount)}.`);
     }
@@ -381,7 +482,7 @@ export async function applyCredits(actor: Actor, input: ApplyCreditsInput) {
   return withCompany(actor.companyId, async (tx) => {
     const invoice = await loadDocument(tx, actor, data.invoiceId, ["INVOICE"]);
     if (invoice.status !== "POSTED") throw validation("This invoice is void.");
-    const credits = await loadCredits(tx, actor.companyId, invoice.customerId!, wanted);
+    const credits = await loadCredits(tx, actor.companyId, invoice.customerId!, wanted, invoice.currency);
     const total = sum([...wanted.values()]);
     if (total.greaterThan(invoice.balance)) {
       throw validation(`The invoice has only ${money(invoice.balance)} open; you applied ${money(total)}.`);
@@ -435,11 +536,19 @@ export async function createRefund(actor: Actor, input: RefundInput) {
       await assertMoneyAccount(tx, actor.companyId, data.depositAccountId, false);
       const credits = await loadCredits(tx, actor.companyId, customer.id, wanted);
       const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
+      const currency = credits[0]?.currency ?? company.homeCurrency;
+      if (credits.some((c) => c.currency !== currency)) throw validation("All credits in a refund must have the same currency.");
+      let rate = new Decimal(1);
+      if (currency !== company.homeCurrency) {
+        const foundRate = await getExchangeRate(tx, actor.companyId, currency, company.homeCurrency, date);
+        if (!foundRate) throw validation(`No exchange rate found for ${currency} on ${date}.`);
+        rate = foundRate;
+      }
       const docNo = data.docNo || (await nextDocNo(tx, actor.companyId, "REFUND"));
       const doc = await tx.document.create({
         data: {
           companyId: actor.companyId, type: "REFUND", docNo, docDate: parseISODate(date), status: "POSTED",
-          currency: company.homeCurrency, customerId: customer.id, depositAccountId: data.depositAccountId,
+          currency, exchangeRate: rate, customerId: customer.id, depositAccountId: data.depositAccountId,
           paymentMethod: data.paymentMethod, referenceNo: data.referenceNo, memo: data.memo,
           total, balance: total, createdBy: actor.userId,
         },
@@ -447,6 +556,7 @@ export async function createRefund(actor: Actor, input: RefundInput) {
       const ar = await systemAccountId(tx, actor.companyId, "ACCOUNTS_RECEIVABLE");
       const entry = await postTransaction(tx, {
         actor, source: { type: "REFUND", id: doc.id, version: 1 }, date,
+        currency, exchangeRate: rate,
         memo: `Refund ${docNo} – ${customer.name}`,
         lines: [
           { accountId: ar, debit: total, customerId: customer.id },

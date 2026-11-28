@@ -24,6 +24,8 @@ export function parseAmount(value: AmountInput | null | undefined, opts: { maxDe
     const cleaned = value.replace(/,/g, "").trim();
     if (!/^\d+(\.\d+)?$/.test(cleaned)) throw validation(`${label} must be a positive number.`);
     d = new Decimal(cleaned);
+  } else if (typeof value === "number") {
+    d = new Decimal(value);
   } else {
     d = value;
   }

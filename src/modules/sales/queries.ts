@@ -31,6 +31,8 @@ export async function listSalesDocuments(actor: Actor, opts: { type?: DocumentTy
       customer: d.customer?.name ?? null,
       total: money(d.total),
       balance: money(d.balance),
+      currency: d.currency,
+      exchangeRate: d.exchangeRate ? d.exchangeRate.toFixed(6) : "1.000000",
       status: d.status,
       estimateStatus: d.estimateStatus,
     }));
@@ -76,6 +78,8 @@ export async function getSalesDocument(actor: Actor, id: string) {
       paymentMethod: d.paymentMethod,
       referenceNo: d.referenceNo,
       billingAddress: d.billingAddress,
+      currency: d.currency,
+      exchangeRate: d.exchangeRate ? d.exchangeRate.toFixed(6) : "1.000000",
       message: d.message,
       memo: d.memo,
       total: money(d.total),
@@ -129,6 +133,7 @@ export async function getCustomerOpenDocuments(actor: Actor, customerId: string)
       id: d.id, type: d.type, label: `${DOC_LABEL[d.type]} ${d.docNo}`, docNo: d.docNo,
       date: toISODate(d.docDate), dueDate: d.dueDate ? toISODate(d.dueDate) : null,
       total: money(d.total), balance: money(d.balance),
+      currency: d.currency, exchangeRate: d.exchangeRate ? d.exchangeRate.toFixed(6) : "1.000000",
     });
     return {
       invoices: docs.filter((d) => d.type === "INVOICE").map(row),

@@ -25,6 +25,7 @@ export async function listPurchaseDocuments(actor: Actor, opts: { type?: Documen
       id: d.id, type: d.type, typeLabel: DOC_LABEL[d.type], docNo: d.docNo, referenceNo: d.referenceNo,
       date: toISODate(d.docDate), dueDate: d.dueDate ? toISODate(d.dueDate) : null,
       vendor: d.vendor?.name ?? null, total: money(d.total), balance: money(d.balance), status: d.status,
+      currency: d.currency, exchangeRate: d.exchangeRate ? d.exchangeRate.toFixed(6) : "1.000000",
     }));
   });
 }
@@ -53,6 +54,7 @@ export async function getPurchaseDocument(actor: Actor, id: string) {
       id: d.id, type: d.type, typeLabel: DOC_LABEL[d.type], docNo: d.docNo, date: toISODate(d.docDate),
       dueDate: d.dueDate ? toISODate(d.dueDate) : null, status: d.status, version: d.version,
       vendorId: d.vendorId, vendorName: d.vendor?.name ?? null, termsId: d.termsId,
+      currency: d.currency, exchangeRate: d.exchangeRate ? d.exchangeRate.toFixed(6) : "1.000000",
       paymentAccountId: d.depositAccountId, paymentMethod: d.paymentMethod, referenceNo: d.referenceNo, memo: d.memo,
       total: money(d.total), balance: money(d.balance),
       withheld: {
@@ -94,6 +96,7 @@ export async function getVendorOpenDocuments(actor: Actor, vendorId: string) {
       id: d.id, type: d.type, label: `${DOC_LABEL[d.type]} ${d.docNo}`, docNo: d.docNo, referenceNo: d.referenceNo,
       date: toISODate(d.docDate), dueDate: d.dueDate ? toISODate(d.dueDate) : null,
       total: money(d.total), balance: money(d.balance),
+      currency: d.currency, exchangeRate: d.exchangeRate ? d.exchangeRate.toFixed(6) : "1.000000",
     });
     return {
       bills: docs.filter((d) => d.type === "BILL").map(row),

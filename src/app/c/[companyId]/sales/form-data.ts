@@ -33,7 +33,7 @@ export async function loadSalesFormData(actor: Actor, keep: { customerId?: strin
     paymentMethods: getPack(company.countryPack).paymentMethods,
     customers: customers
       .filter((c) => c.isActive || c.id === keep.customerId)
-      .map((c) => ({ id: c.id, name: c.name, termsId: c.termsId, billingAddress: c.billingAddress ?? "" })),
+      .map((c) => ({ id: c.id, name: c.name, termsId: c.termsId, billingAddress: c.billingAddress ?? "", currency: c.currency ?? null })),
     items: items
       .filter((i) => i.isActive || keepItems.has(i.id))
       .map((i) => ({ id: i.id, name: i.name, description: i.description ?? "", salesPrice: i.salesPrice ? i.salesPrice.toFixed() : "" })),

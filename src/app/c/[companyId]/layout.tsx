@@ -55,6 +55,7 @@ export default async function CompanyLayout({
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Accounting</div>
           <NavLink href={`${base}/journals`}>Journal entries</NavLink>
           <NavLink href={`${base}/accounts`}>Chart of Accounts</NavLink>
+          {can(actor.role, "closing.manage") ? <NavLink href={`${base}/accounting/revaluation`}>FX Revaluation (IAS 21)</NavLink> : null}
           {can(actor.role, "budgets.view") ? <NavLink href={`${base}/budgets`}>Budgets</NavLink> : null}
           {hasTax || hasWithholding ? (
             <>
@@ -84,6 +85,7 @@ export default async function CompanyLayout({
           <NavLink href={`${base}/reports/ap-ageing`}>A/P ageing</NavLink>
           <NavLink href={`${base}/reports/vendor-balances`}>Vendor balances</NavLink>
           <NavLink href={`${base}/reports/inventory-valuation`}>Inventory valuation</NavLink>
+          <NavLink href={`${base}/reports/currency-exposure`}>Currency exposure</NavLink>
           <NavLink href={`${base}/reports/auditor-pack`}>Auditor pack</NavLink>
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">IFRS statements</div>
           <NavLink href={`${base}/reports/ifrs/financial-position`}>Financial Position</NavLink>
@@ -93,6 +95,7 @@ export default async function CompanyLayout({
           <NavLink href={`${base}/reports/ifrs/notes`}>Notes</NavLink>
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Settings</div>
           <NavLink href={`${base}/settings`} exact>Company</NavLink>
+          <NavLink href={`${base}/settings/currencies`}>Currencies &amp; rates</NavLink>
           {can(actor.role, "users.view") ? <NavLink href={`${base}/settings/users`}>Users</NavLink> : null}
           <NavLink href={`${base}/settings/features`}>Tax features</NavLink>
           <NavLink href={`${base}/settings/closing`}>Closing date</NavLink>

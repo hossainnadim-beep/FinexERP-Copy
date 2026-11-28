@@ -50,7 +50,7 @@ export default async function VendorPage({ params }: { params: Promise<{ company
         withholding={withholding}
         initial={{
           name: v.name, email: v.email ?? "", phone: v.phone ?? "", address: v.address ?? "", notes: v.notes ?? "",
-          termsId: v.termsId ?? "", bin: v.bin ?? "", tin: v.tin ?? "",
+          termsId: v.termsId ?? "", currency: v.currency ?? "BDT", bin: v.bin ?? "", tin: v.tin ?? "",
           isVatRegistered: v.isVatRegistered === null ? "" : v.isVatRegistered ? "yes" : "no",
           tdsCategoryId: v.tdsCategoryId ?? "", vdsCategoryId: v.vdsCategoryId ?? "", hasReturnProof: v.hasReturnProof ? "yes" : "no",
         }}

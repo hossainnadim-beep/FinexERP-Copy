@@ -45,6 +45,8 @@ export default async function NewPurchaseDocPage({
         dateFormat={data.company.dateFormat}
         initial={{
           vendorId, date: today, docNo: "", paymentAccountId: data.payFromAccounts.find((a) => !a.creditCard)?.id ?? "",
+          currency: open.bills.find((b) => b.id === sp.bill)?.currency ?? (data.vendors.find((v) => v.id === vendorId)?.currency ?? data.company.homeCurrency),
+          exchangeRate: open.bills.find((b) => b.id === sp.bill)?.exchangeRate ?? "1.000000",
           paymentMethod: "", referenceNo: "", memo: "",
           amount: open.bills.find((b) => b.id === sp.bill)?.balance ?? "",
           // Coming from a bill: pay it in full.
@@ -70,7 +72,10 @@ export default async function NewPurchaseDocPage({
         lists={data}
         canEdit
         initial={{
-          vendorId, date: today, docNo: "", termsId: k.type === "BILL" ? (vendor?.termsId ?? "") : "",
+          vendorId, date: today, docNo: "",
+          currency: vendor?.currency ?? data.company.homeCurrency,
+          exchangeRate: "1.000000",
+          termsId: k.type === "BILL" ? (vendor?.termsId ?? "") : "",
           dueDate: k.type === "BILL" ? today : "", paymentAccountId: "", paymentMethod: "", referenceNo: "", memo: "", priceMode: "", lines: [],
         }}
       />

@@ -5,12 +5,13 @@ import { useActionState } from "react";
 import { ActionForm, Field, FormMessage, NativeSelect, SubmitButton } from "@/components/form";
 import { buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { COMMON_CURRENCIES } from "@/modules/currencies/currencies";
 import type { WithholdingFormData } from "@/modules/tax/withholding/form-data";
 import { vendorActiveAction, vendorAction } from "../purchases/actions";
 
 export interface VendorValues {
   name: string; email: string; phone: string; address: string; notes: string; termsId: string;
-  bin: string; tin: string; isVatRegistered: "" | "yes" | "no";
+  currency: string; bin: string; tin: string; isVatRegistered: "" | "yes" | "no";
   tdsCategoryId: string; vdsCategoryId: string; hasReturnProof: "yes" | "no";
 }
 
@@ -39,6 +40,15 @@ export function VendorForm({
             <NativeSelect id="termsId" name="termsId" defaultValue={initial.termsId}>
               <option value="">No default terms</option>
               {terms.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </NativeSelect>
+          </Field>
+          <Field label="Preferred currency" htmlFor="currency">
+            <NativeSelect id="currency" name="currency" defaultValue={initial.currency || "BDT"}>
+              {COMMON_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} - {c.name} ({c.symbol})
+                </option>
+              ))}
             </NativeSelect>
           </Field>
           <Field label="Notes" htmlFor="notes"><Input id="notes" name="notes" defaultValue={initial.notes} maxLength={1000} /></Field>

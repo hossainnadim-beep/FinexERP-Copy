@@ -8,6 +8,7 @@ import { ActionForm, Field, FormMessage, NativeSelect, SubmitButton } from "@/co
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatAmount, formatISODate, fromMinorUnits, toMinorUnits, type NumberFormat } from "@/lib/format";
+import { COMMON_CURRENCIES } from "@/modules/currencies/currencies";
 import type { WithholdingFormData } from "@/modules/tax/withholding/form-data";
 import { paymentAction } from "./actions";
 
@@ -42,6 +43,7 @@ export function PaymentForm({
   initial: {
     customerId: string; date: string; docNo: string; amount: string; depositAccountId: string;
     paymentMethod: string; referenceNo: string; memo: string; applied: Record<string, string>;
+    currency?: string; exchangeRate?: string;
     /** VDS / AIT the customer deducted, per invoice. */
     deductions: Record<string, { vds: string; tds: string }>;
   };
@@ -61,6 +63,8 @@ export function PaymentForm({
   const [state, action] = useActionState(paymentAction.bind(null, companyId, documentId), {});
   const readOnly = !canEdit || isVoid;
   const [date, setDate] = useState(initial.date);
+  const [payCurrency, setPayCurrency] = useState(initial.currency || currency || "BDT");
+  const [payRate, setPayRate] = useState(initial.exchangeRate || "1.000000");
   const [amount, setAmount] = useState(initial.amount);
   // Until the user types an amount, it follows the total applied (as in QBO).
   const [amountTouched, setAmountTouched] = useState(!!documentId);
@@ -120,6 +124,40 @@ export function PaymentForm({
           <Field label="No." htmlFor="docNo">
             <Input id="docNo" name="docNo" defaultValue={initial.docNo} placeholder="Auto" maxLength={30} />
           </Field>
+          <Field label="Currency" htmlFor="currency">
+            <NativeSelect
+              id="currency"
+              name="currency"
+              value={payCurrency}
+              onChange={(e) => {
+                setPayCurrency(e.target.value);
+                if (e.target.value === currency) {
+                  setPayRate("1.000000");
+                }
+              }}
+            >
+              {COMMON_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} - {c.name} ({c.symbol})
+                </option>
+              ))}
+            </NativeSelect>
+          </Field>
+          {payCurrency !== currency ? (
+            <Field label={`Exchange Rate (1 ${payCurrency} = ? ${currency})`} htmlFor="exchangeRate">
+              <Input
+                id="exchangeRate"
+                name="exchangeRate"
+                type="number"
+                step="0.000001"
+                value={payRate}
+                onChange={(e) => setPayRate(e.target.value)}
+                required
+              />
+            </Field>
+          ) : (
+            <input type="hidden" name="exchangeRate" value="1.000000" />
+          )}
           <Field label={withholding.show ? `Amount settled, before deductions (${currency})` : `Amount received (${currency})`} htmlFor="amount">
             <Input id="amount" name="amount" inputMode="decimal" className="text-right tabular-nums" value={amount}
               onChange={(e) => { setAmount(e.target.value); setAmountTouched(true); }} required />

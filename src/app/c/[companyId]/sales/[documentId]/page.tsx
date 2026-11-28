@@ -68,6 +68,8 @@ export default async function SalesDocPage({
         dateFormat={company.dateFormat}
         initial={{
           customerId: d.customerId!, date: d.date, docNo: d.docNo, amount: d.total, depositAccountId: d.depositAccountId ?? "",
+          currency: d.currency ?? company.homeCurrency,
+          exchangeRate: d.exchangeRate ?? "1.000000",
           paymentMethod: d.paymentMethod ?? "", referenceNo: d.referenceNo ?? "", memo: d.memo ?? "",
           applied: Object.fromEntries([...own.entries()].map(([id, a]) => [id, a.amount])),
           deductions: Object.fromEntries([...own.keys()].map((id) => [id, {
@@ -115,6 +117,8 @@ export default async function SalesDocPage({
         lockedReason={isVoid ? "void" : d.estimateStatus === "CLOSED" ? "converted" : null}
         initial={{
           customerId: d.customerId ?? "", date: d.date, docNo: d.docNo, dueDate: d.dueDate ?? "", termsId: d.termsId ?? "",
+          currency: d.currency ?? company.homeCurrency,
+          exchangeRate: d.exchangeRate ?? "1.000000",
           depositAccountId: d.depositAccountId ?? "", paymentMethod: d.paymentMethod ?? "", referenceNo: d.referenceNo ?? "",
           billingAddress: d.billingAddress ?? "", message: d.message ?? "", memo: d.memo ?? "", priceMode: d.tax.priceMode ?? "",
           lines: d.lines.map((l) => ({ itemId: l.itemId, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, taxCodeId: l.taxCodeId })),

@@ -8,12 +8,13 @@ import { TaxSummaryRows, useTaxPreview, type TaxFormData } from "@/components/ta
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { addDaysISO, formatAmount, fromMinorUnits, toMinorUnits, type NumberFormat } from "@/lib/format";
+import { COMMON_CURRENCIES } from "@/modules/currencies/currencies";
 import { savePurchaseDocAction } from "./actions";
 
 export type PurchaseFormType = "BILL" | "EXPENSE" | "CHEQUE" | "VENDOR_CREDIT";
 
 export interface PurchaseFormLists {
-  vendors: { id: string; name: string; termsId: string | null }[];
+  vendors: { id: string; name: string; termsId: string | null; currency?: string | null }[];
   terms: { id: string; name: string; dueDays: number }[];
   lineAccounts: { id: string; label: string }[];
   payFromAccounts: { id: string; label: string; creditCard: boolean }[];
@@ -29,6 +30,8 @@ export interface PurchaseFormValues {
   termsId: string;
   paymentAccountId: string;
   paymentMethod: string;
+  currency?: string;
+  exchangeRate?: string;
   referenceNo: string;
   memo: string;
   /** EXCLUSIVE / INCLUSIVE, or blank for the company default. */
@@ -77,6 +80,8 @@ export function PurchaseDocForm({
   const [date, setDate] = useState(initial.date);
   const [termsId, setTermsId] = useState(initial.termsId);
   const [dueDate, setDueDate] = useState(initial.dueDate);
+  const [docCurrency, setDocCurrency] = useState(initial.currency || currency || "BDT");
+  const [exchangeRate, setExchangeRate] = useState(initial.exchangeRate || "1.000000");
   const tax = lists.tax;
   const [priceMode, setPriceMode] = useState(initial.priceMode || tax.defaultPriceMode);
   const [rows, setRows] = useState<Row[]>(() => {
@@ -93,9 +98,15 @@ export function PurchaseDocForm({
   const onVendor = (id: string) => {
     setVendorId(id);
     const v = lists.vendors.find((x) => x.id === id);
-    if (v && !documentId && type === "BILL") {
-      setTermsId(v.termsId ?? "");
-      setDueDate(dueFromTerms(v.termsId ?? "", date));
+    if (v && !documentId) {
+      if (v.currency) {
+        setDocCurrency(v.currency);
+        if (v.currency === currency) setExchangeRate("1.000000");
+      }
+      if (type === "BILL") {
+        setTermsId(v.termsId ?? "");
+        setDueDate(dueFromTerms(v.termsId ?? "", date));
+      }
     }
   };
   const onDate = (d: string) => {
@@ -144,6 +155,40 @@ export function PurchaseDocForm({
           <Field label="No." htmlFor="docNo">
             <Input id="docNo" name="docNo" defaultValue={initial.docNo} placeholder="Auto" maxLength={30} />
           </Field>
+          <Field label="Currency" htmlFor="currency">
+            <NativeSelect
+              id="currency"
+              name="currency"
+              value={docCurrency}
+              onChange={(e) => {
+                setDocCurrency(e.target.value);
+                if (e.target.value === currency) {
+                  setExchangeRate("1.000000");
+                }
+              }}
+            >
+              {COMMON_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} - {c.name} ({c.symbol})
+                </option>
+              ))}
+            </NativeSelect>
+          </Field>
+          {docCurrency !== currency ? (
+            <Field label={`Exchange Rate (1 ${docCurrency} = ? ${currency})`} htmlFor="exchangeRate">
+              <Input
+                id="exchangeRate"
+                name="exchangeRate"
+                type="number"
+                step="0.000001"
+                value={exchangeRate}
+                onChange={(e) => setExchangeRate(e.target.value)}
+                required
+              />
+            </Field>
+          ) : (
+            <input type="hidden" name="exchangeRate" value="1.000000" />
+          )}
           {type === "BILL" ? (
             <>
               <Field label="Terms" htmlFor="termsId">

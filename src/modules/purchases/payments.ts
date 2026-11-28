@@ -4,12 +4,13 @@ import { conflict, isUniqueViolation, validation } from "@/lib/errors";
 import { guardBankLocked } from "@/modules/banking/common";
 import { assertCan, type Actor } from "@/lib/rbac";
 import { parseISODate, toISODate } from "@/ledger/dates";
-import { Decimal, parseAmount, sum, ZERO } from "@/ledger/money";
-import { checkClosingDate, postTransaction, type ClosingOverrideInput } from "@/ledger/postTransaction";
+import { Decimal, parseAmount, sum, ZERO, currencyDecimals } from "@/ledger/money";
+import { checkClosingDate, postTransaction, type ClosingOverrideInput, type PostingLine } from "@/ledger/postTransaction";
 import { reverseEntry } from "@/ledger/reverseEntry";
 import { nextDocNo } from "@/ledger/sequences";
 import { firstIssue } from "@/modules/auth/service";
 import { writeAudit } from "@/modules/audit/service";
+import { getExchangeRate } from "@/modules/currencies/rates";
 import {
   deductionAccounts, deductionInputSchema, deductionTotals, planPurchaseDeductions, recordDeductions, supersedeDeductions,
   type DeductionAccounts, type DeductionTotals, type PlannedDeduction,
@@ -47,6 +48,8 @@ const paymentSchema = z.object({
   docNo: z.string().trim().max(30).optional(),
   amount: z.string().trim().min(1, "Enter the amount paid"),
   paymentAccountId: z.uuid("Choose the account the payment is made from"),
+  currency: z.string().trim().length(3).toUpperCase().optional(),
+  exchangeRate: z.string().trim().optional(),
   paymentMethod: optionalText(60),
   /** Cheque number / transfer reference. */
   referenceNo: optionalText(60),
@@ -84,6 +87,7 @@ async function withDocNoConflict<T>(docNo: string | undefined, fn: () => Promise
 /** Validate the bills a payment is applied to; `ownApplied` is what THIS payment already applied (on edit). */
 async function validateBillApplications(
   tx: Tx, companyId: string, vendorId: string, wanted: Map<string, Decimal>, ownApplied: Map<string, Decimal>,
+  paymentCurrency?: string,
 ) {
   const bills = wanted.size ? await tx.document.findMany({ where: { companyId, id: { in: [...wanted.keys()] } } }) : [];
   for (const [billId, amount] of wanted) {
@@ -91,6 +95,9 @@ async function validateBillApplications(
     if (!bill || bill.type !== "BILL") throw validation("Bill not found.");
     if (bill.vendorId !== vendorId) throw validation(`Bill ${bill.docNo} belongs to another vendor.`);
     if (bill.status !== "POSTED") throw validation(`Bill ${bill.docNo} is void.`);
+    if (paymentCurrency && bill.currency !== paymentCurrency) {
+      throw validation(`Bill ${bill.docNo} is in ${bill.currency}; payment is in ${paymentCurrency}.`);
+    }
     const open = bill.balance.plus(ownApplied.get(billId) ?? ZERO);
     if (amount.greaterThan(open)) throw validation(`Bill ${bill.docNo} has only ${money(open)} open; you applied ${money(amount)}.`);
   }
@@ -99,9 +106,10 @@ async function validateBillApplications(
 
 async function postBillPayment(
   tx: Tx, actor: Actor,
-  doc: { id: string; docNo: string; date: string; vendorId: string; vendorName: string; paymentAccountId: string; amount: Decimal },
+  doc: { id: string; docNo: string; date: string; currency: string; exchangeRate: Decimal; vendorId: string; vendorName: string; paymentAccountId: string; amount: Decimal },
   version: number, closingOverride: ClosingOverrideInput | null | undefined,
   withheld: { totals: DeductionTotals; accounts: DeductionAccounts },
+  fxLines: PostingLine[] = [],
 ) {
   const ap = await systemAccountId(tx, actor.companyId, "ACCOUNTS_PAYABLE");
   const cash = doc.amount.minus(withheld.totals.total);
@@ -109,6 +117,8 @@ async function postBillPayment(
     actor,
     source: { type: "BILL_PAYMENT", id: doc.id, version },
     date: doc.date,
+    currency: doc.currency,
+    exchangeRate: doc.exchangeRate,
     memo: `Bill payment ${doc.docNo} – ${doc.vendorName}`,
     lines: [
       // AP is debited in full; VDS and TDS are owed to the government (L3, L4).
@@ -116,6 +126,7 @@ async function postBillPayment(
       ...(cash.greaterThan(0) ? [{ accountId: doc.paymentAccountId, credit: cash }] : []),
       ...(withheld.totals.vds.greaterThan(0) ? [{ accountId: withheld.accounts.vds!, credit: withheld.totals.vds, description: "VDS withheld" }] : []),
       ...(withheld.totals.tds.greaterThan(0) ? [{ accountId: withheld.accounts.tds!, credit: withheld.totals.tds, description: "TDS withheld" }] : []),
+      ...fxLines,
     ],
     closingOverride,
   });
@@ -160,21 +171,67 @@ export async function payBills(actor: Actor, input: BillPaymentInput) {
     withCompany(actor.companyId, async (tx) => {
       const vendor = await loadVendor(tx, actor.companyId, data.vendorId);
       await assertPayFromAccount(tx, actor.companyId, data.paymentAccountId, true);
-      const bills = await validateBillApplications(tx, actor.companyId, vendor.id, wanted, new Map());
       const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
-      const withheld = await planBillDeductions(tx, actor, vendor, date, company.homeCurrency, bills, wanted, data.deductions);
+      const home = company.homeCurrency;
+      const currency = (data.currency ?? vendor.currency ?? home).toUpperCase();
+      let rate = new Decimal(1);
+      if (currency !== home) {
+        if (data.exchangeRate) {
+          rate = parseAmount(data.exchangeRate, { maxDecimals: 8, label: "Exchange rate" });
+          if (rate.lte(0)) throw validation("Exchange rate must be greater than zero.");
+        } else {
+          const foundRate = await getExchangeRate(tx, actor.companyId, currency, home, date);
+          if (!foundRate) throw validation(`No exchange rate found for ${currency} to ${home} on ${date}. Please enter an exchange rate.`);
+          rate = foundRate;
+        }
+      }
+      const bills = await validateBillApplications(tx, actor.companyId, vendor.id, wanted, new Map(), currency);
+      const withheld = await planBillDeductions(tx, actor, vendor, date, currency, bills, wanted, data.deductions);
+
+      const fxLines: PostingLine[] = [];
+      const ap = await systemAccountId(tx, actor.companyId, "ACCOUNTS_PAYABLE");
+      if (currency !== home) {
+        const fxAccountId = await systemAccountId(tx, actor.companyId, "FX_GAIN_LOSS");
+        const homeDp = currencyDecimals(home);
+        for (const bill of bills) {
+          const applied = wanted.get(bill.id);
+          if (!applied || applied.isZero()) continue;
+          const billRate = new Decimal(bill.exchangeRate.toString());
+          if (billRate.equals(rate)) continue;
+          // Delta: applied * (rate_bill - rate_payment)
+          const deltaRate = billRate.minus(rate);
+          const homeDelta = applied.times(deltaRate).toDecimalPlaces(homeDp, Decimal.ROUND_HALF_UP);
+          if (homeDelta.isZero()) continue;
+
+          if (homeDelta.greaterThan(0)) {
+            // FX Gain: vendor bill rate higher than payment rate (paid fewer home currency units)
+            fxLines.push(
+              { accountId: ap, homeDebit: homeDelta, vendorId: vendor.id, description: `Realized FX gain: ${bill.docNo}` },
+              { accountId: fxAccountId, homeCredit: homeDelta, description: `Realized FX gain: ${bill.docNo}` },
+            );
+          } else {
+            // FX Loss: vendor bill rate lower than payment rate (paid more home currency units)
+            const absDelta = homeDelta.abs();
+            fxLines.push(
+              { accountId: ap, homeCredit: absDelta, vendorId: vendor.id, description: `Realized FX loss: ${bill.docNo}` },
+              { accountId: fxAccountId, homeDebit: absDelta, description: `Realized FX loss: ${bill.docNo}` },
+            );
+          }
+        }
+      }
+
       const docNo = data.docNo || (await nextDocNo(tx, actor.companyId, "BILL_PAYMENT"));
       const doc = await tx.document.create({
         data: {
           companyId: actor.companyId, type: "BILL_PAYMENT", docNo, docDate: parseISODate(date), status: "POSTED",
-          currency: company.homeCurrency, vendorId: vendor.id, depositAccountId: data.paymentAccountId,
+          currency, exchangeRate: rate, vendorId: vendor.id, depositAccountId: data.paymentAccountId,
           paymentMethod: data.paymentMethod, referenceNo: data.referenceNo, memo: data.memo,
           total: amount, balance: amount, withholdingTotal: withheld.totals.total, createdBy: actor.userId,
         },
       });
       const entry = await postBillPayment(
-        tx, actor, { id: doc.id, docNo, date, vendorId: vendor.id, vendorName: vendor.name, paymentAccountId: data.paymentAccountId, amount },
-        1, data.closingOverride, withheld,
+        tx, actor, { id: doc.id, docNo, date, currency, exchangeRate: rate, vendorId: vendor.id, vendorName: vendor.name, paymentAccountId: data.paymentAccountId, amount },
+        1, data.closingOverride, withheld, fxLines,
       );
       await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
       await recordDeductions(tx, actor, { paymentId: doc.id, version: 1, side: "PURCHASES", date, partyId: vendor.id, planned: withheld.planned });
@@ -212,12 +269,57 @@ export async function updateBillPayment(actor: Actor, id: string, input: BillPay
       if (doc.status === "VOID") throw validation("This bill payment has been voided and can no longer be changed.");
       const vendor = await loadVendor(tx, actor.companyId, data.vendorId, doc.vendorId);
       await assertPayFromAccount(tx, actor.companyId, data.paymentAccountId, true);
+      const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
+      const home = company.homeCurrency;
+      const currency = (data.currency ?? doc.currency).toUpperCase();
+      let rate = doc.exchangeRate;
+      if (data.exchangeRate) {
+        rate = parseAmount(data.exchangeRate, { maxDecimals: 8, label: "Exchange rate" });
+        if (rate.lte(0)) throw validation("Exchange rate must be greater than zero.");
+      } else if (currency !== doc.currency) {
+        if (currency === home) {
+          rate = new Decimal(1);
+        } else {
+          const foundRate = await getExchangeRate(tx, actor.companyId, currency, home, date);
+          if (!foundRate) throw validation(`No exchange rate found for ${currency} to ${home} on ${date}. Please enter an exchange rate.`);
+          rate = foundRate;
+        }
+      }
       const apps = await tx.application.findMany({ where: { companyId: actor.companyId, sourceDocumentId: id }, include: { target: true } });
       const own = data.vendorId === doc.vendorId ? new Map(apps.map((a) => [a.targetDocumentId, a.amount])) : new Map<string, Decimal>();
-      const bills = await validateBillApplications(tx, actor.companyId, vendor.id, wanted, own);
-      const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
-      const withheld = await planBillDeductions(tx, actor, vendor, date, company.homeCurrency, bills, wanted, data.deductions);
+      const bills = await validateBillApplications(tx, actor.companyId, vendor.id, wanted, own, currency);
+      const withheld = await planBillDeductions(tx, actor, vendor, date, currency, bills, wanted, data.deductions);
       await supersedeDeductions(tx, actor, id, "edit");
+
+      const fxLines: PostingLine[] = [];
+      const ap = await systemAccountId(tx, actor.companyId, "ACCOUNTS_PAYABLE");
+      if (currency !== home) {
+        const fxAccountId = await systemAccountId(tx, actor.companyId, "FX_GAIN_LOSS");
+        const homeDp = currencyDecimals(home);
+        for (const bill of bills) {
+          const applied = wanted.get(bill.id);
+          if (!applied || applied.isZero()) continue;
+          const billRate = new Decimal(bill.exchangeRate.toString());
+          if (billRate.equals(rate)) continue;
+          const deltaRate = billRate.minus(rate);
+          const homeDelta = applied.times(deltaRate).toDecimalPlaces(homeDp, Decimal.ROUND_HALF_UP);
+          if (homeDelta.isZero()) continue;
+
+          if (homeDelta.greaterThan(0)) {
+            fxLines.push(
+              { accountId: ap, homeDebit: homeDelta, vendorId: vendor.id, description: `Realized FX gain: ${bill.docNo}` },
+              { accountId: fxAccountId, homeCredit: homeDelta, description: `Realized FX gain: ${bill.docNo}` },
+            );
+          } else {
+            const absDelta = homeDelta.abs();
+            fxLines.push(
+              { accountId: ap, homeCredit: absDelta, vendorId: vendor.id, description: `Realized FX loss: ${bill.docNo}` },
+              { accountId: fxAccountId, homeDebit: absDelta, description: `Realized FX loss: ${bill.docNo}` },
+            );
+          }
+        }
+      }
+
       const before = {
         date: toISODate(doc.docDate), amount: money(doc.total),
         applied: apps.map((a) => ({ bill: a.target.docNo, amount: money(a.amount) })),
@@ -232,7 +334,7 @@ export async function updateBillPayment(actor: Actor, id: string, input: BillPay
       await tx.document.update({
         where: { id },
         data: {
-          docNo, docDate: parseISODate(date), vendorId: vendor.id, depositAccountId: data.paymentAccountId,
+          docNo, docDate: parseISODate(date), currency, exchangeRate: rate, vendorId: vendor.id, depositAccountId: data.paymentAccountId,
           paymentMethod: data.paymentMethod, referenceNo: data.referenceNo, memo: data.memo,
           total: amount, balance: amount, // applications were removed above; re-added below
           withholdingTotal: withheld.totals.total,
@@ -240,8 +342,8 @@ export async function updateBillPayment(actor: Actor, id: string, input: BillPay
         },
       });
       const entry = await postBillPayment(
-        tx, actor, { id, docNo, date, vendorId: vendor.id, vendorName: vendor.name, paymentAccountId: data.paymentAccountId, amount },
-        version, data.closingOverride, withheld,
+        tx, actor, { id, docNo, date, currency, exchangeRate: rate, vendorId: vendor.id, vendorName: vendor.name, paymentAccountId: data.paymentAccountId, amount },
+        version, data.closingOverride, withheld, fxLines,
       );
       await tx.document.update({ where: { id }, data: { currentJournalEntryId: entry.id } });
       await recordDeductions(tx, actor, { paymentId: id, version, side: "PURCHASES", date, partyId: vendor.id, planned: withheld.planned });
@@ -301,6 +403,9 @@ export async function applyVendorCredits(actor: Actor, input: ApplyVendorCredits
       if (!c || (c.type !== "BILL_PAYMENT" && c.type !== "VENDOR_CREDIT")) throw validation("Credit not found.");
       if (c.vendorId !== bill.vendorId) throw validation(`${DOC_LABEL[c.type]} ${c.docNo} belongs to another vendor.`);
       if (c.status !== "POSTED") throw validation(`${DOC_LABEL[c.type]} ${c.docNo} is void.`);
+      if (c.currency !== bill.currency) {
+        throw validation(`${DOC_LABEL[c.type]} ${c.docNo} is in ${c.currency}, but bill is in ${bill.currency}.`);
+      }
       if (amount.greaterThan(c.balance)) throw validation(`${DOC_LABEL[c.type]} ${c.docNo} has only ${money(c.balance)} available; you applied ${money(amount)}.`);
     }
     const total = sum([...wanted.values()]);

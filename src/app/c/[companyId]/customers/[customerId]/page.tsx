@@ -46,7 +46,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ compa
         terms={terms}
         initial={{
           name: c.name, email: c.email ?? "", phone: c.phone ?? "", billingAddress: c.billingAddress ?? "", notes: c.notes ?? "",
-          termsId: c.termsId ?? "", bin: c.bin ?? "", tin: c.tin ?? "",
+          termsId: c.termsId ?? "", currency: c.currency ?? "BDT", bin: c.bin ?? "", tin: c.tin ?? "",
           isVatRegistered: c.isVatRegistered === null ? "" : c.isVatRegistered ? "yes" : "no",
         }}
       />

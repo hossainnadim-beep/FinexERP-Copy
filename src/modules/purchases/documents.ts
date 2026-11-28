@@ -4,12 +4,13 @@ import { conflict, isUniqueViolation, validation } from "@/lib/errors";
 import { guardBankLocked } from "@/modules/banking/common";
 import { assertCan, type Actor } from "@/lib/rbac";
 import { addDays, parseISODate, toISODate } from "@/ledger/dates";
-import { Decimal, sum } from "@/ledger/money";
+import { Decimal, sum, parseAmount } from "@/ledger/money";
 import { postTransaction, type ClosingOverrideInput, type PostingLine } from "@/ledger/postTransaction";
 import { reverseEntry } from "@/ledger/reverseEntry";
 import { nextDocNo } from "@/ledger/sequences";
 import { firstIssue } from "@/modules/auth/service";
 import { writeAudit } from "@/modules/audit/service";
+import { getExchangeRate } from "@/modules/currencies/rates";
 import { computeDocumentTax, taxPosting, writeTaxLines, type TaxedDocument, type TaxPosting } from "@/modules/tax/apply";
 import {
   recordIncomingMovement,
@@ -63,6 +64,8 @@ const purchaseDocSchema = z.object({
   paymentMethod: optionalText(60),
   /** Bill / vendor credit: the vendor's own number. Cheque: the cheque number. */
   referenceNo: optionalText(60),
+  currency: z.string().trim().length(3).toUpperCase().optional(),
+  exchangeRate: z.string().trim().optional(),
   memo: optionalText(1000),
   /** Tax pricing (only used when a line has a tax code); defaults to the company setting. */
   priceMode: z.enum(["EXCLUSIVE", "INCLUSIVE"]).nullish(),
@@ -125,7 +128,7 @@ async function postPurchaseEntry(
   tx: Tx,
   actor: Actor,
   type: PurchaseFormType,
-  doc: { id: string; docNo: string; date: string; vendorId: string | null; vendorName: string | null; paymentAccountId: string | null },
+  doc: { id: string; docNo: string; date: string; currency: string; exchangeRate: Decimal; vendorId: string | null; vendorName: string | null; paymentAccountId: string | null },
   lines: BuiltPurchaseLine[],
   version: number,
   closingOverride: ClosingOverrideInput | null | undefined,
@@ -162,6 +165,8 @@ async function postPurchaseEntry(
     actor,
     source: { type, id: doc.id, version },
     date: doc.date,
+    currency: doc.currency,
+    exchangeRate: doc.exchangeRate,
     memo: `${DOC_LABEL[type]} ${doc.docNo}${doc.vendorName ? ` – ${doc.vendorName}` : ""}`,
     lines: posting,
     closingOverride,
@@ -181,13 +186,26 @@ async function withDocNoConflict<T>(docNo: string | undefined, fn: () => Promise
 export async function createPurchaseDocumentTx(tx: Tx, actor: Actor, type: PurchaseFormType, data: ParsedDoc) {
   const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
   const h = await resolveHeader(tx, actor, type, data);
-  const built = await buildPurchaseLines(tx, actor.companyId, company.homeCurrency, data.lines);
-  const tax = await purchaseTax(tx, actor, data, h.date, company.homeCurrency, built);
+  const home = company.homeCurrency;
+  const currency = (data.currency ?? h.vendor?.currency ?? home).toUpperCase();
+  let rate = new Decimal(1);
+  if (currency !== home) {
+    if (data.exchangeRate) {
+      rate = parseAmount(data.exchangeRate, { maxDecimals: 8, label: "Exchange rate" });
+      if (rate.lte(0)) throw validation("Exchange rate must be greater than zero.");
+    } else {
+      const foundRate = await getExchangeRate(tx, actor.companyId, currency, home, h.date);
+      if (!foundRate) throw validation(`No exchange rate found for ${currency} to ${home} on ${h.date}. Please enter an exchange rate.`);
+      rate = foundRate;
+    }
+  }
+  const built = await buildPurchaseLines(tx, actor.companyId, currency, data.lines);
+  const tax = await purchaseTax(tx, actor, data, h.date, currency, built);
   const docNo = data.docNo || (await nextDocNo(tx, actor.companyId, type));
   const doc = await tx.document.create({
     data: {
       companyId: actor.companyId, type, docNo, docDate: parseISODate(h.date), status: "POSTED",
-      currency: company.homeCurrency, vendorId: h.vendor?.id ?? null,
+      currency, exchangeRate: rate, vendorId: h.vendor?.id ?? null,
       dueDate: h.dueDate ? parseISODate(h.dueDate) : null, termsId: h.termsId,
       depositAccountId: h.paymentAccountId,
       paymentMethod: type === "EXPENSE" || type === "CHEQUE" ? data.paymentMethod : null,
@@ -202,7 +220,7 @@ export async function createPurchaseDocumentTx(tx: Tx, actor: Actor, type: Purch
   });
   const entry = await postPurchaseEntry(
     tx, actor, type,
-    { id: doc.id, docNo, date: h.date, vendorId: doc.vendorId, vendorName: h.vendor?.name ?? null, paymentAccountId: h.paymentAccountId },
+    { id: doc.id, docNo, date: h.date, currency, exchangeRate: rate, vendorId: doc.vendorId, vendorName: h.vendor?.name ?? null, paymentAccountId: h.paymentAccountId },
     built.lines, 1, data.closingOverride, tax,
   );
   await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
@@ -220,6 +238,7 @@ export async function createPurchaseDocumentTx(tx: Tx, actor: Actor, type: Purch
           quantity: line.quantity,
         });
       } else {
+        const homeUnitCost = line.unitPrice.times(rate).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
         await recordIncomingMovement(tx, {
           companyId: actor.companyId,
           itemId: line.itemId,
@@ -227,7 +246,7 @@ export async function createPurchaseDocumentTx(tx: Tx, actor: Actor, type: Purch
           movementDate: h.date,
           movementType: "PURCHASE_RECEIPT",
           quantity: line.quantity,
-          unitCost: line.unitPrice,
+          unitCost: homeUnitCost,
         });
       }
     }
@@ -264,9 +283,28 @@ export async function updatePurchaseDocument(actor: Actor, type: PurchaseFormTyp
       if (apps.length > 0 && h.vendor?.id !== doc.vendorId) {
         throw validation(`Payments or credits are applied to this ${DOC_LABEL[type].toLowerCase()}, so its vendor cannot be changed.`);
       }
+      const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
+      const home = company.homeCurrency;
+      const newCurrency = (data.currency ?? doc.currency).toUpperCase();
+      if (apps.length > 0 && newCurrency !== doc.currency) {
+        throw validation("Payments or credits are applied to this document, so its currency cannot be changed.");
+      }
+      let rate = doc.exchangeRate;
+      if (data.exchangeRate) {
+        rate = parseAmount(data.exchangeRate, { maxDecimals: 8, label: "Exchange rate" });
+        if (rate.lte(0)) throw validation("Exchange rate must be greater than zero.");
+      } else if (newCurrency !== doc.currency) {
+        if (newCurrency === home) {
+          rate = new Decimal(1);
+        } else {
+          const foundRate = await getExchangeRate(tx, actor.companyId, newCurrency, home, h.date);
+          if (!foundRate) throw validation(`No exchange rate found for ${newCurrency} to ${home} on ${h.date}. Please enter an exchange rate.`);
+          rate = foundRate;
+        }
+      }
       const oldLines = await tx.documentLine.findMany({ where: { documentId: id }, select: { accountId: true, taxCodeId: true } });
-      const built = await buildPurchaseLines(tx, actor.companyId, doc.currency, data.lines, new Set(oldLines.map((l) => l.accountId)));
-      const tax = await purchaseTax(tx, actor, data, h.date, doc.currency, built, new Set(oldLines.map((l) => l.taxCodeId!).filter(Boolean)));
+      const built = await buildPurchaseLines(tx, actor.companyId, newCurrency, data.lines, new Set(oldLines.map((l) => l.accountId)));
+      const tax = await purchaseTax(tx, actor, data, h.date, newCurrency, built, new Set(oldLines.map((l) => l.taxCodeId!).filter(Boolean)));
       if (tax.total.lessThan(applied)) {
         throw validation(
           type === "BILL"
@@ -284,7 +322,7 @@ export async function updatePurchaseDocument(actor: Actor, type: PurchaseFormTyp
       await tx.document.update({
         where: { id },
         data: {
-          docNo, docDate: parseISODate(h.date), vendorId: h.vendor?.id ?? null,
+          docNo, docDate: parseISODate(h.date), currency: newCurrency, exchangeRate: rate, vendorId: h.vendor?.id ?? null,
           dueDate: h.dueDate ? parseISODate(h.dueDate) : null, termsId: h.termsId,
           depositAccountId: h.paymentAccountId,
           paymentMethod: type === "EXPENSE" || type === "CHEQUE" ? data.paymentMethod : null,
@@ -303,7 +341,7 @@ export async function updatePurchaseDocument(actor: Actor, type: PurchaseFormTyp
       });
       const entry = await postPurchaseEntry(
         tx, actor, type,
-        { id, docNo, date: h.date, vendorId: h.vendor?.id ?? null, vendorName: h.vendor?.name ?? null, paymentAccountId: h.paymentAccountId },
+        { id, docNo, date: h.date, currency: newCurrency, exchangeRate: rate, vendorId: h.vendor?.id ?? null, vendorName: h.vendor?.name ?? null, paymentAccountId: h.paymentAccountId },
         built.lines, version, data.closingOverride, tax,
       );
       await tx.document.update({ where: { id }, data: { currentJournalEntryId: entry.id } });
@@ -322,6 +360,7 @@ export async function updatePurchaseDocument(actor: Actor, type: PurchaseFormTyp
               quantity: line.quantity,
             });
           } else {
+            const homeUnitCost = line.unitPrice.times(rate).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
             await recordIncomingMovement(tx, {
               companyId: actor.companyId,
               itemId: line.itemId,
@@ -329,7 +368,7 @@ export async function updatePurchaseDocument(actor: Actor, type: PurchaseFormTyp
               movementDate: h.date,
               movementType: "PURCHASE_RECEIPT",
               quantity: line.quantity,
-              unitCost: line.unitPrice,
+              unitCost: homeUnitCost,
             });
           }
         }

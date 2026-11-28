@@ -17,6 +17,7 @@ const vendorSchema = z.object({
   address: optionalText(500),
   notes: optionalText(1000),
   termsId: z.uuid().nullish().transform((v) => v ?? null),
+  currency: optionalText(3).transform((v) => (v ? v.toUpperCase() : null)),
   // Registration details: optional at all times (L0.3, L1)
   bin: optionalText(50),
   tin: optionalText(50),

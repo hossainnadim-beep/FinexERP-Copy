@@ -4,12 +4,13 @@ import { conflict, isUniqueViolation, validation } from "@/lib/errors";
 import { guardBankLocked } from "@/modules/banking/common";
 import { assertCan, type Actor } from "@/lib/rbac";
 import { addDays, parseISODate, toISODate } from "@/ledger/dates";
-import { sum, Decimal } from "@/ledger/money";
+import { sum, Decimal, parseAmount } from "@/ledger/money";
 import { postTransaction, type ClosingOverrideInput, type PostingLine } from "@/ledger/postTransaction";
 import { reverseEntry } from "@/ledger/reverseEntry";
 import { nextDocNo } from "@/ledger/sequences";
 import { firstIssue } from "@/modules/auth/service";
 import { writeAudit } from "@/modules/audit/service";
+import { getExchangeRate } from "@/modules/currencies/rates";
 import { computeDocumentTax, taxPosting, writeTaxLines, type TaxedDocument, type TaxPosting } from "@/modules/tax/apply";
 import {
   getItemStockState,
@@ -63,6 +64,8 @@ const salesDocSchema = z.object({
   paymentMethod: optionalText(60),
   referenceNo: optionalText(60),
   billingAddress: optionalText(500),
+  currency: z.string().trim().length(3).toUpperCase().optional(),
+  exchangeRate: z.string().trim().optional(),
   /** Message shown to the customer. */
   message: optionalText(1000),
   /** Internal memo. */
@@ -132,7 +135,7 @@ async function postSalesEntry(
   tx: Tx,
   actor: Actor,
   type: PostingType,
-  doc: { id: string; docNo: string; date: string; customerId: string | null; customerName: string | null; depositAccountId: string | null },
+  doc: { id: string; docNo: string; date: string; currency: string; exchangeRate: Decimal; customerId: string | null; customerName: string | null; depositAccountId: string | null },
   lines: BuiltLine[],
   version: number,
   closingOverride: ClosingOverrideInput | null | undefined,
@@ -177,6 +180,8 @@ async function postSalesEntry(
     actor,
     source: { type, id: doc.id, version },
     date: doc.date,
+    currency: doc.currency,
+    exchangeRate: doc.exchangeRate,
     memo: `${DOC_LABEL[type]} ${doc.docNo}${doc.customerName ? ` – ${doc.customerName}` : ""}`,
     lines: posting,
     closingOverride,
@@ -193,8 +198,21 @@ export async function createSalesDocumentTx(
 ) {
   const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
   const h = await resolveHeader(tx, actor, type, data);
-  const built = await buildLines(tx, actor.companyId, company.homeCurrency, data.lines);
-  const tax = await salesTax(tx, actor, data, h.date, company.homeCurrency, built);
+  const home = company.homeCurrency;
+  const currency = (data.currency ?? h.customer?.currency ?? home).toUpperCase();
+  let rate = new Decimal(1);
+  if (currency !== home) {
+    if (data.exchangeRate) {
+      rate = parseAmount(data.exchangeRate, { maxDecimals: 8, label: "Exchange rate" });
+      if (rate.lte(0)) throw validation("Exchange rate must be greater than zero.");
+    } else {
+      const foundRate = await getExchangeRate(tx, actor.companyId, currency, home, h.date);
+      if (!foundRate) throw validation(`No exchange rate found for ${currency} to ${home} on ${h.date}. Please enter an exchange rate.`);
+      rate = foundRate;
+    }
+  }
+  const built = await buildLines(tx, actor.companyId, currency, data.lines);
+  const tax = await salesTax(tx, actor, data, h.date, currency, built);
   const docNo = data.docNo || (await nextDocNo(tx, actor.companyId, type));
   const doc = await tx.document.create({
     data: {
@@ -203,7 +221,8 @@ export async function createSalesDocumentTx(
       docNo,
       docDate: parseISODate(h.date),
       status: type === "ESTIMATE" ? "NON_POSTING" : "POSTED",
-      currency: company.homeCurrency,
+      currency,
+      exchangeRate: rate,
       customerId: h.customer?.id ?? null,
       dueDate: h.dueDate ? parseISODate(h.dueDate) : null,
       termsId: h.termsId,
@@ -244,10 +263,17 @@ export async function createSalesDocumentTx(
           const restockTotalCost = line.quantity.times(restockUnitCost).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
 
           if (restockTotalCost.gt(0)) {
-            cogsLines.push(
-              { accountId: assetAccountId, debit: restockTotalCost, description: `Inventory restock: ${line.itemName}` },
-              { accountId: cogsAccountId, credit: restockTotalCost, description: `COGS reversal: ${line.itemName}` },
-            );
+            if (rate.equals(1)) {
+              cogsLines.push(
+                { accountId: assetAccountId, debit: restockTotalCost, description: `Inventory restock: ${line.itemName}` },
+                { accountId: cogsAccountId, credit: restockTotalCost, description: `COGS reversal: ${line.itemName}` },
+              );
+            } else {
+              cogsLines.push(
+                { accountId: assetAccountId, homeDebit: restockTotalCost, description: `Inventory restock: ${line.itemName}` },
+                { accountId: cogsAccountId, homeCredit: restockTotalCost, description: `COGS reversal: ${line.itemName}` },
+              );
+            }
           }
 
           await recordIncomingMovement(tx, {
@@ -270,10 +296,17 @@ export async function createSalesDocumentTx(
           });
 
           if (out.totalCost.gt(0)) {
-            cogsLines.push(
-              { accountId: cogsAccountId, debit: out.totalCost, description: `COGS: ${line.itemName}` },
-              { accountId: assetAccountId, credit: out.totalCost, description: `Inventory reduction: ${line.itemName}` },
-            );
+            if (rate.equals(1)) {
+              cogsLines.push(
+                { accountId: cogsAccountId, debit: out.totalCost, description: `COGS: ${line.itemName}` },
+                { accountId: assetAccountId, credit: out.totalCost, description: `Inventory reduction: ${line.itemName}` },
+              );
+            } else {
+              cogsLines.push(
+                { accountId: cogsAccountId, homeDebit: out.totalCost, description: `COGS: ${line.itemName}` },
+                { accountId: assetAccountId, homeCredit: out.totalCost, description: `Inventory reduction: ${line.itemName}` },
+              );
+            }
           }
         }
       }
@@ -281,7 +314,7 @@ export async function createSalesDocumentTx(
 
     const entry = await postSalesEntry(
       tx, actor, type,
-      { id: doc.id, docNo, date: h.date, customerId: doc.customerId, customerName: h.customer?.name ?? null, depositAccountId: h.depositAccountId },
+      { id: doc.id, docNo, date: h.date, currency, exchangeRate: rate, customerId: doc.customerId, customerName: h.customer?.name ?? null, depositAccountId: h.depositAccountId },
       built.lines, 1, data.closingOverride, tax, cogsLines,
     );
     await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
@@ -333,9 +366,28 @@ export async function updateSalesDocument(actor: Actor, type: SalesFormType, id:
       if (apps.length > 0 && h.customer?.id !== doc.customerId) {
         throw validation(`Payments or credits are applied to this ${DOC_LABEL[type].toLowerCase()}, so its customer cannot be changed.`);
       }
+      const company = await tx.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { homeCurrency: true } });
+      const home = company.homeCurrency;
+      const newCurrency = (data.currency ?? doc.currency).toUpperCase();
+      if (apps.length > 0 && newCurrency !== doc.currency) {
+        throw validation("Payments or credits are applied to this document, so its currency cannot be changed.");
+      }
+      let rate = doc.exchangeRate;
+      if (data.exchangeRate) {
+        rate = parseAmount(data.exchangeRate, { maxDecimals: 8, label: "Exchange rate" });
+        if (rate.lte(0)) throw validation("Exchange rate must be greater than zero.");
+      } else if (newCurrency !== doc.currency) {
+        if (newCurrency === home) {
+          rate = new Decimal(1);
+        } else {
+          const foundRate = await getExchangeRate(tx, actor.companyId, newCurrency, home, h.date);
+          if (!foundRate) throw validation(`No exchange rate found for ${newCurrency} to ${home} on ${h.date}. Please enter an exchange rate.`);
+          rate = foundRate;
+        }
+      }
       const oldLines = await tx.documentLine.findMany({ where: { documentId: id }, select: { itemId: true, taxCodeId: true } });
-      const built = await buildLines(tx, actor.companyId, doc.currency, data.lines, new Set(oldLines.map((l) => l.itemId!).filter(Boolean)));
-      const tax = await salesTax(tx, actor, data, h.date, doc.currency, built, new Set(oldLines.map((l) => l.taxCodeId!).filter(Boolean)));
+      const built = await buildLines(tx, actor.companyId, newCurrency, data.lines, new Set(oldLines.map((l) => l.itemId!).filter(Boolean)));
+      const tax = await salesTax(tx, actor, data, h.date, newCurrency, built, new Set(oldLines.map((l) => l.taxCodeId!).filter(Boolean)));
       if (tax.total.lessThan(applied)) {
         throw validation(
           type === "INVOICE"
@@ -360,6 +412,8 @@ export async function updateSalesDocument(actor: Actor, type: SalesFormType, id:
         data: {
           docNo,
           docDate: parseISODate(h.date),
+          currency: newCurrency,
+          exchangeRate: rate,
           customerId: h.customer?.id ?? null,
           dueDate: h.dueDate ? parseISODate(h.dueDate) : null,
           termsId: h.termsId,
@@ -399,10 +453,17 @@ export async function updateSalesDocument(actor: Actor, type: SalesFormType, id:
               const restockTotalCost = line.quantity.times(restockUnitCost).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
 
               if (restockTotalCost.gt(0)) {
-                cogsLines.push(
-                  { accountId: assetAccountId, debit: restockTotalCost, description: `Inventory restock: ${line.itemName}` },
-                  { accountId: cogsAccountId, credit: restockTotalCost, description: `COGS reversal: ${line.itemName}` },
-                );
+                if (rate.equals(1)) {
+                  cogsLines.push(
+                    { accountId: assetAccountId, debit: restockTotalCost, description: `Inventory restock: ${line.itemName}` },
+                    { accountId: cogsAccountId, credit: restockTotalCost, description: `COGS reversal: ${line.itemName}` },
+                  );
+                } else {
+                  cogsLines.push(
+                    { accountId: assetAccountId, homeDebit: restockTotalCost, description: `Inventory restock: ${line.itemName}` },
+                    { accountId: cogsAccountId, homeCredit: restockTotalCost, description: `COGS reversal: ${line.itemName}` },
+                  );
+                }
               }
 
               await recordIncomingMovement(tx, {
@@ -425,10 +486,17 @@ export async function updateSalesDocument(actor: Actor, type: SalesFormType, id:
               });
 
               if (out.totalCost.gt(0)) {
-                cogsLines.push(
-                  { accountId: cogsAccountId, debit: out.totalCost, description: `COGS: ${line.itemName}` },
-                  { accountId: assetAccountId, credit: out.totalCost, description: `Inventory reduction: ${line.itemName}` },
-                );
+                if (rate.equals(1)) {
+                  cogsLines.push(
+                    { accountId: cogsAccountId, debit: out.totalCost, description: `COGS: ${line.itemName}` },
+                    { accountId: assetAccountId, credit: out.totalCost, description: `Inventory reduction: ${line.itemName}` },
+                  );
+                } else {
+                  cogsLines.push(
+                    { accountId: cogsAccountId, homeDebit: out.totalCost, description: `COGS: ${line.itemName}` },
+                    { accountId: assetAccountId, homeCredit: out.totalCost, description: `Inventory reduction: ${line.itemName}` },
+                  );
+                }
               }
             }
           }
@@ -436,7 +504,7 @@ export async function updateSalesDocument(actor: Actor, type: SalesFormType, id:
 
         const entry = await postSalesEntry(
           tx, actor, type,
-          { id, docNo, date: h.date, customerId: h.customer?.id ?? null, customerName: h.customer?.name ?? null, depositAccountId: h.depositAccountId },
+          { id, docNo, date: h.date, currency: newCurrency, exchangeRate: rate, customerId: h.customer?.id ?? null, customerName: h.customer?.name ?? null, depositAccountId: h.depositAccountId },
           built.lines, version, data.closingOverride, tax, cogsLines,
         );
         await tx.document.update({ where: { id }, data: { currentJournalEntryId: entry.id } });

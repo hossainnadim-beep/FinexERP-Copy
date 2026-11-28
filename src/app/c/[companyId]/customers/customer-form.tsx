@@ -5,11 +5,12 @@ import { useActionState } from "react";
 import { ActionForm, Field, FormMessage, NativeSelect, SubmitButton } from "@/components/form";
 import { buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { COMMON_CURRENCIES } from "@/modules/currencies/currencies";
 import { customerActiveAction, customerAction } from "../sales/actions";
 
 export interface CustomerValues {
   name: string; email: string; phone: string; billingAddress: string; notes: string; termsId: string;
-  bin: string; tin: string; isVatRegistered: "" | "yes" | "no";
+  currency: string; bin: string; tin: string; isVatRegistered: "" | "yes" | "no";
 }
 
 export function CustomerForm({
@@ -37,6 +38,15 @@ export function CustomerForm({
             <NativeSelect id="termsId" name="termsId" defaultValue={initial.termsId}>
               <option value="">No default terms</option>
               {terms.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </NativeSelect>
+          </Field>
+          <Field label="Preferred currency" htmlFor="currency">
+            <NativeSelect id="currency" name="currency" defaultValue={initial.currency || "BDT"}>
+              {COMMON_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} - {c.name} ({c.symbol})
+                </option>
+              ))}
             </NativeSelect>
           </Field>
           <Field label="Notes" htmlFor="notes"><Input id="notes" name="notes" defaultValue={initial.notes} maxLength={1000} /></Field>
