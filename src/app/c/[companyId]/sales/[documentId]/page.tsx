@@ -134,7 +134,12 @@ export default async function SalesDocPage({
       <PageHeader title={`${d.typeLabel} ${d.docNo}`} description={d.customerName ?? undefined}>
         <Badge variant={isVoid ? "outline" : "secondary"} data-testid="doc-status">{statusLabel(d, today)}</Badge>
         {d.type === "INVOICE" && !isVoid ? (
-          <span className="text-sm">Balance due <b className="tabular-nums" data-testid="balance-due">{money(d.balance)}</b></span>
+          <>
+            <span className="text-sm">Balance due <b className="tabular-nums" data-testid="balance-due">{money(d.balance)}</b></span>
+            <Link href={`/c/${companyId}/tax/mushak/6-3/${d.id}`} className={buttonVariants({ variant: "outline", size: "sm" })}>
+              Mushak 6.3
+            </Link>
+          </>
         ) : null}
         {(d.type === "PAYMENT" || d.type === "CREDIT_NOTE") && !isVoid ? (
           <span className="text-sm">Unapplied <b className="tabular-nums" data-testid="unapplied">{money(d.balance)}</b></span>

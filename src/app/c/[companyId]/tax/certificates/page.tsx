@@ -65,6 +65,11 @@ export default async function CertificatesPage({ params, searchParams }: { param
                   {c.status === "COMPLETE" ? (
                     <div className="flex items-center gap-3">
                       {c.challanNo ? <span className="text-xs text-muted-foreground">Challan {c.challanNo}{c.challanDate ? ` · ${formatISODate(c.challanDate, company.dateFormat)}` : ""}</span> : null}
+                      {c.kind === "VDS" ? (
+                        <Link href={`/c/${companyId}/tax/mushak/6-6/${c.id}`} className={buttonVariants({ variant: "outline", size: "xs" })}>
+                          View Mushak 6.6
+                        </Link>
+                      ) : null}
                       <WithdrawCertificateForm companyId={companyId} certificateId={c.id} />
                     </div>
                   ) : (

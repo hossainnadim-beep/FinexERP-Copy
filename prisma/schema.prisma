@@ -233,6 +233,26 @@ enum CertificateStatus {
   VOID
 }
 
+enum ChallanTaxType {
+  VAT
+  VDS
+  TDS
+  SD
+}
+
+enum ChallanStatus {
+  DRAFT
+  SUBMITTED
+  VERIFIED
+  VOID
+}
+
+enum SettlementStatus {
+  DRAFT
+  FINALIZED
+  SETTLED
+}
+
 enum RateBasis {
   PERCENT // rate is in percentage points: 15 means 15%
   FIXED_PER_UNIT // rate is an amount per unit of quantity
@@ -385,6 +405,8 @@ model Company {
   withholdingRates      WithholdingRate[]
   withholdings          Withholding[]
   taxCertificates       TaxCertificate[]
+  treasuryChallans      TreasuryChallan[]
+  taxPeriodSettlements  TaxPeriodSettlement[]
 
   organization Organization     @relation(fields: [organizationId], references: [id])
   memberships  Membership[]
@@ -1386,18 +1408,82 @@ model TaxCertificate {
   status        CertificateStatus @default(OUTSTANDING)
   certificateNo String?           @map("certificate_no")
   issueDate     DateTime?         @map("issue_date") @db.Date
+  challanId     String?           @map("challan_id") @db.Uuid
   challanNo     String?           @map("challan_no")
   challanDate   DateTime?         @map("challan_date") @db.Date
   createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz
   updatedAt     DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
   voidedAt      DateTime?         @map("voided_at") @db.Timestamptz
 
-  company     Company     @relation(fields: [companyId], references: [id])
-  withholding Withholding @relation(fields: [companyId, withholdingId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  company       Company          @relation(fields: [companyId], references: [id])
+  withholding   Withholding      @relation(fields: [companyId, withholdingId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  challan       TreasuryChallan? @relation(fields: [companyId, challanId], references: [companyId, id], onDelete: SetNull, onUpdate: Restrict)
 
   @@unique([companyId, id])
   @@unique([companyId, withholdingId])
   @@map("tax_certificates")
+}
+
+/// Government Treasury Challans (Treasury Deposit / A-Challan / e-Challan)
+model TreasuryChallan {
+  id           String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId    String         @map("company_id") @db.Uuid
+  challanNo    String         @map("challan_no")
+  challanDate  DateTime       @map("challan_date") @db.Date
+  bankName     String         @map("bank_name")
+  branchName   String?        @map("branch_name")
+  district     String?        @map("district")
+  economicCode String         @map("economic_code")
+  taxType      ChallanTaxType @map("tax_type")
+  taxPeriod    String         @map("tax_period") // e.g. "2026-11"
+  amount       Decimal        @db.Decimal(19, 4)
+  description  String?        @map("description")
+  status       ChallanStatus  @default(SUBMITTED)
+  documentId   String?        @map("document_id") @db.Uuid
+  settlementId String?        @map("settlement_id") @db.Uuid
+
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  company      Company              @relation(fields: [companyId], references: [id])
+  certificates TaxCertificate[]
+  settlement   TaxPeriodSettlement? @relation(fields: [companyId, settlementId], references: [companyId, id], onDelete: SetNull, onUpdate: Restrict)
+
+  @@unique([companyId, id])
+  @@unique([companyId, challanNo, taxType])
+  @@index([companyId, taxPeriod])
+  @@map("treasury_challans")
+}
+
+/// Monthly VAT & Tax Period Settlement
+model TaxPeriodSettlement {
+  id                   String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId            String           @map("company_id") @db.Uuid
+  taxPeriod            String           @map("tax_period") // "YYYY-MM" e.g. "2026-11"
+  fromDate             DateTime         @map("from_date") @db.Date
+  toDate               DateTime         @map("to_date") @db.Date
+
+  outputVat            Decimal          @map("output_vat") @db.Decimal(19, 4)
+  outputSd             Decimal          @map("output_sd") @db.Decimal(19, 4)
+  inputRebatableVat    Decimal          @map("input_rebatable_vat") @db.Decimal(19, 4)
+  increasingAdjustment Decimal          @map("increasing_adjustment") @db.Decimal(19, 4)
+  decreasingAdjustment Decimal          @map("decreasing_adjustment") @db.Decimal(19, 4)
+  netVatPayable        Decimal          @map("net_vat_payable") @db.Decimal(19, 4)
+  closingTaxCredit     Decimal          @map("closing_tax_credit") @db.Decimal(19, 4)
+
+  status               SettlementStatus @default(DRAFT)
+  journalEntryId       String?          @map("journal_entry_id") @db.Uuid
+  notes                String?          @map("notes")
+
+  createdAt            DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt            DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  company              Company           @relation(fields: [companyId], references: [id])
+  challans             TreasuryChallan[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, taxPeriod])
+  @@map("tax_period_settlements")
 }
 
 // ───────────────────────────── Saved reports (Phase 7 step 5) ─────────────────────────────

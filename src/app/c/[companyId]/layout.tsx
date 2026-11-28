@@ -59,6 +59,9 @@ export default async function CompanyLayout({
               {hasTax ? <NavLink href={`${base}/tax`} exact>Tax codes &amp; rates</NavLink> : null}
               {hasWithholding ? <NavLink href={`${base}/tax/withholding`}>Withholding categories</NavLink> : null}
               {hasWithholding ? <NavLink href={`${base}/tax/certificates`}>Tax certificates</NavLink> : null}
+              <NavLink href={`${base}/tax/challans`}>Treasury challans</NavLink>
+              <NavLink href={`${base}/tax/settlement`}>VAT period settlement</NavLink>
+              <NavLink href={`${base}/tax/mushak`}>Mushak forms &amp; return</NavLink>
             </>
           ) : null}
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Reports</div>
