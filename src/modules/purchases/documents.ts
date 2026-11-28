@@ -12,6 +12,11 @@ import { firstIssue } from "@/modules/auth/service";
 import { writeAudit } from "@/modules/audit/service";
 import { computeDocumentTax, taxPosting, writeTaxLines, type TaxedDocument, type TaxPosting } from "@/modules/tax/apply";
 import {
+  recordIncomingMovement,
+  recordOutgoingMovement,
+  reverseInventoryMovementsForDocument,
+} from "@/modules/inventory/valuation";
+import {
   assertPayFromAccount,
   buildPurchaseLines,
   closingOverrideSchema,
@@ -201,6 +206,33 @@ export async function createPurchaseDocumentTx(tx: Tx, actor: Actor, type: Purch
     built.lines, 1, data.closingOverride, tax,
   );
   await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
+
+  // Record perpetual inventory movements
+  for (const line of built.lines) {
+    if (line.itemId && line.itemType === "INVENTORY") {
+      if (type === "VENDOR_CREDIT") {
+        await recordOutgoingMovement(tx, {
+          companyId: actor.companyId,
+          itemId: line.itemId,
+          documentId: doc.id,
+          movementDate: h.date,
+          movementType: "VENDOR_RETURN",
+          quantity: line.quantity,
+        });
+      } else {
+        await recordIncomingMovement(tx, {
+          companyId: actor.companyId,
+          itemId: line.itemId,
+          documentId: doc.id,
+          movementDate: h.date,
+          movementType: "PURCHASE_RECEIPT",
+          quantity: line.quantity,
+          unitCost: line.unitPrice,
+        });
+      }
+    }
+  }
+
   await writeAudit(tx, {
     companyId: actor.companyId, userId: actor.userId, action: `${type.toLowerCase()}.create`,
     entityType: "document", entityId: doc.id,
@@ -275,6 +307,34 @@ export async function updatePurchaseDocument(actor: Actor, type: PurchaseFormTyp
         built.lines, version, data.closingOverride, tax,
       );
       await tx.document.update({ where: { id }, data: { currentJournalEntryId: entry.id } });
+
+      // Re-record inventory movements
+      await reverseInventoryMovementsForDocument(tx, actor.companyId, id, h.date);
+      for (const line of built.lines) {
+        if (line.itemId && line.itemType === "INVENTORY") {
+          if (type === "VENDOR_CREDIT") {
+            await recordOutgoingMovement(tx, {
+              companyId: actor.companyId,
+              itemId: line.itemId,
+              documentId: id,
+              movementDate: h.date,
+              movementType: "VENDOR_RETURN",
+              quantity: line.quantity,
+            });
+          } else {
+            await recordIncomingMovement(tx, {
+              companyId: actor.companyId,
+              itemId: line.itemId,
+              documentId: id,
+              movementDate: h.date,
+              movementType: "PURCHASE_RECEIPT",
+              quantity: line.quantity,
+              unitCost: line.unitPrice,
+            });
+          }
+        }
+      }
+
       if (apps.length > 0) {
         // An application can never be dated before either of its documents.
         await tx.$executeRaw`
@@ -314,6 +374,7 @@ export async function voidPurchaseDocument(actor: Actor, type: PurchaseFormType,
       actor, entryId: doc.currentJournalEntryId!, closingOverride,
       memo: `Reversal: ${DOC_LABEL[type].toLowerCase()} ${doc.docNo} voided`,
     });
+    await reverseInventoryMovementsForDocument(tx, actor.companyId, id, toISODate(doc.docDate));
     await tx.document.update({ where: { id }, data: { status: "VOID", balance: 0, voidedAt: new Date(), voidedBy: actor.userId } });
     await recomputeBalances(tx, actor.companyId, counterparts);
     await writeAudit(tx, {

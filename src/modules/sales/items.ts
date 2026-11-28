@@ -9,13 +9,20 @@ import { diff, writeAudit } from "@/modules/audit/service";
 /** Products and services (service and non-inventory; inventory items arrive in Phase 8). */
 
 const itemSchema = z.object({
-  type: z.enum(["SERVICE", "NON_INVENTORY"]),
+  type: z.enum(["SERVICE", "NON_INVENTORY", "INVENTORY"]),
   name: z.string().trim().min(1, "Name is required").max(160),
   sku: z.string().trim().max(60).nullish().transform((v) => (v ? v : null)),
   description: z.string().trim().max(1000).nullish().transform((v) => (v ? v : null)),
   /** Default selling price; can be changed on each document. */
   salesPrice: z.string().trim().nullish(),
   incomeAccountId: z.uuid("Choose an income account"),
+  costingMethod: z.enum(["WEIGHTED_AVERAGE", "FIFO"]).optional(),
+  purchaseCost: z.string().trim().nullish(),
+  assetAccountId: z.uuid().nullish(),
+  cogsAccountId: z.uuid().nullish(),
+  reorderPoint: z.string().trim().nullish(),
+  unit: z.string().trim().max(20).nullish(),
+  trackInventory: z.boolean().optional(),
 });
 export type ItemInput = z.input<typeof itemSchema>;
 
@@ -26,7 +33,22 @@ async function assertIncomeAccount(tx: Tx, companyId: string, accountId: string)
   if (account.accountType.class !== "INCOME") throw validation("Choose an income account for the item.");
 }
 
+async function assertAssetAccount(tx: Tx, companyId: string, accountId: string) {
+  const account = await tx.account.findFirst({ where: { id: accountId, companyId }, include: { accountType: true } });
+  if (!account) throw validation("Inventory asset account not found in this company.");
+  if (!account.isActive) throw validation("The inventory asset account is inactive.");
+  if (account.accountType.class !== "ASSET") throw validation("Choose an asset account for inventory.");
+}
+
+async function assertCogsAccount(tx: Tx, companyId: string, accountId: string) {
+  const account = await tx.account.findFirst({ where: { id: accountId, companyId }, include: { accountType: true } });
+  if (!account) throw validation("Cost of Goods Sold account not found in this company.");
+  if (!account.isActive) throw validation("The Cost of Goods Sold account is inactive.");
+  if (account.accountType.class !== "EXPENSE") throw validation("Choose an expense account for Cost of Goods Sold.");
+}
+
 const price = (v: string | null | undefined) => (v ? parseAmount(v, { maxDecimals: 4, label: "Sales price" }) : null);
+const dec = (v: string | null | undefined, label: string) => (v ? parseAmount(v, { maxDecimals: 4, label }) : null);
 
 export async function listItems(actor: Actor, opts: { includeInactive?: boolean } = {}) {
   assertCan(actor, "sales.view");
@@ -51,10 +73,18 @@ export async function createItem(actor: Actor, input: ItemInput) {
   assertCan(actor, "sales.manage");
   const parsed = itemSchema.safeParse(input);
   if (!parsed.success) throw validation(firstIssue(parsed.error));
-  const data = { ...parsed.data, salesPrice: price(parsed.data.salesPrice) };
+  const data = {
+    ...parsed.data,
+    salesPrice: price(parsed.data.salesPrice),
+    purchaseCost: dec(parsed.data.purchaseCost, "Purchase cost"),
+    reorderPoint: dec(parsed.data.reorderPoint, "Reorder point"),
+    trackInventory: parsed.data.type === "INVENTORY" ? (parsed.data.trackInventory ?? true) : false,
+  };
   try {
     return await withCompany(actor.companyId, async (tx) => {
       await assertIncomeAccount(tx, actor.companyId, data.incomeAccountId);
+      if (data.assetAccountId) await assertAssetAccount(tx, actor.companyId, data.assetAccountId);
+      if (data.cogsAccountId) await assertCogsAccount(tx, actor.companyId, data.cogsAccountId);
       const item = await tx.item.create({ data: { companyId: actor.companyId, ...data } });
       await writeAudit(tx, {
         companyId: actor.companyId, userId: actor.userId, action: "item.create", entityType: "item",
@@ -72,12 +102,20 @@ export async function updateItem(actor: Actor, id: string, input: ItemInput) {
   assertCan(actor, "sales.manage");
   const parsed = itemSchema.safeParse(input);
   if (!parsed.success) throw validation(firstIssue(parsed.error));
-  const data = { ...parsed.data, salesPrice: price(parsed.data.salesPrice) };
+  const data = {
+    ...parsed.data,
+    salesPrice: price(parsed.data.salesPrice),
+    purchaseCost: dec(parsed.data.purchaseCost, "Purchase cost"),
+    reorderPoint: dec(parsed.data.reorderPoint, "Reorder point"),
+    trackInventory: parsed.data.type === "INVENTORY" ? (parsed.data.trackInventory ?? true) : false,
+  };
   try {
     return await withCompany(actor.companyId, async (tx) => {
       const before = await tx.item.findFirst({ where: { id, companyId: actor.companyId } });
       if (!before) throw notFound("Item not found.");
       await assertIncomeAccount(tx, actor.companyId, data.incomeAccountId);
+      if (data.assetAccountId) await assertAssetAccount(tx, actor.companyId, data.assetAccountId);
+      if (data.cogsAccountId) await assertCogsAccount(tx, actor.companyId, data.cogsAccountId);
       const after = await tx.item.update({ where: { id }, data });
       const d = diff(before, after);
       delete d.oldValue.updatedAt;

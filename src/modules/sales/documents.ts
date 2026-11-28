@@ -4,13 +4,20 @@ import { conflict, isUniqueViolation, validation } from "@/lib/errors";
 import { guardBankLocked } from "@/modules/banking/common";
 import { assertCan, type Actor } from "@/lib/rbac";
 import { addDays, parseISODate, toISODate } from "@/ledger/dates";
-import { sum, type Decimal } from "@/ledger/money";
+import { sum, Decimal } from "@/ledger/money";
 import { postTransaction, type ClosingOverrideInput, type PostingLine } from "@/ledger/postTransaction";
 import { reverseEntry } from "@/ledger/reverseEntry";
 import { nextDocNo } from "@/ledger/sequences";
 import { firstIssue } from "@/modules/auth/service";
 import { writeAudit } from "@/modules/audit/service";
 import { computeDocumentTax, taxPosting, writeTaxLines, type TaxedDocument, type TaxPosting } from "@/modules/tax/apply";
+import {
+  getItemStockState,
+  recordIncomingMovement,
+  recordOutgoingMovement,
+  reverseInventoryMovementsForDocument,
+} from "@/modules/inventory/valuation";
+import { resolveInventoryAccounts } from "@/modules/inventory/service";
 import {
   assertMoneyAccount,
   buildLines,
@@ -130,6 +137,7 @@ async function postSalesEntry(
   version: number,
   closingOverride: ClosingOverrideInput | null | undefined,
   tax: { posting: TaxPosting | null; total: Decimal },
+  extraLines: PostingLine[] = [],
 ) {
   const total = tax.total;
   // With tax, income is the NET of each line; VAT and SD go to their own liability accounts (L2).
@@ -149,17 +157,20 @@ async function postSalesEntry(
     posting = [
       { accountId: ar, debit: total, customerId: doc.customerId },
       ...credits.map((l) => ({ accountId: l.accountId, credit: l.amount, description: l.description })),
+      ...extraLines,
     ];
   } else if (type === "SALES_RECEIPT") {
     posting = [
       { accountId: doc.depositAccountId!, debit: total },
       ...credits.map((l) => ({ accountId: l.accountId, credit: l.amount, description: l.description })),
+      ...extraLines,
     ];
   } else {
     const ar = await systemAccountId(tx, actor.companyId, "ACCOUNTS_RECEIVABLE");
     posting = [
       ...credits.map((l) => ({ accountId: l.accountId, debit: l.amount, description: l.description })),
       { accountId: ar, credit: total, customerId: doc.customerId },
+      ...extraLines,
     ];
   }
   return postTransaction(tx, {
@@ -218,10 +229,60 @@ export async function createSalesDocumentTx(
       companyId: actor.companyId, documentId: doc.id, date: h.date, side: "SALES", sign: type === "CREDIT_NOTE" ? -1 : 1,
       taxed: tax.taxed, lineAccountIds: built.lines.map((l) => l.accountId), accounts: tax.posting?.accounts,
     });
+
+    const cogsLines: PostingLine[] = [];
+    for (const line of built.lines) {
+      if (line.itemType === "INVENTORY") {
+        const { assetAccountId, cogsAccountId } = await resolveInventoryAccounts(tx, actor.companyId, {
+          assetAccountId: line.assetAccountId,
+          cogsAccountId: line.cogsAccountId,
+        });
+
+        if (type === "CREDIT_NOTE") {
+          const state = await getItemStockState(tx, actor.companyId, line.itemId);
+          const restockUnitCost = state.averageCost.gt(0) ? state.averageCost : line.unitPrice;
+          const restockTotalCost = line.quantity.times(restockUnitCost).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+
+          if (restockTotalCost.gt(0)) {
+            cogsLines.push(
+              { accountId: assetAccountId, debit: restockTotalCost, description: `Inventory restock: ${line.itemName}` },
+              { accountId: cogsAccountId, credit: restockTotalCost, description: `COGS reversal: ${line.itemName}` },
+            );
+          }
+
+          await recordIncomingMovement(tx, {
+            companyId: actor.companyId,
+            itemId: line.itemId,
+            documentId: doc.id,
+            movementDate: h.date,
+            movementType: "CUSTOMER_RETURN",
+            quantity: line.quantity,
+            unitCost: restockUnitCost,
+          });
+        } else if (type === "INVOICE" || type === "SALES_RECEIPT") {
+          const out = await recordOutgoingMovement(tx, {
+            companyId: actor.companyId,
+            itemId: line.itemId,
+            documentId: doc.id,
+            movementDate: h.date,
+            movementType: "SALES_DISPATCH",
+            quantity: line.quantity,
+          });
+
+          if (out.totalCost.gt(0)) {
+            cogsLines.push(
+              { accountId: cogsAccountId, debit: out.totalCost, description: `COGS: ${line.itemName}` },
+              { accountId: assetAccountId, credit: out.totalCost, description: `Inventory reduction: ${line.itemName}` },
+            );
+          }
+        }
+      }
+    }
+
     const entry = await postSalesEntry(
       tx, actor, type,
       { id: doc.id, docNo, date: h.date, customerId: doc.customerId, customerName: h.customer?.name ?? null, depositAccountId: h.depositAccountId },
-      built.lines, 1, data.closingOverride, tax,
+      built.lines, 1, data.closingOverride, tax, cogsLines,
     );
     await tx.document.update({ where: { id: doc.id }, data: { currentJournalEntryId: entry.id } });
     entryNo = entry.entryNo;
@@ -322,10 +383,61 @@ export async function updateSalesDocument(actor: Actor, type: SalesFormType, id:
           companyId: actor.companyId, documentId: id, date: h.date, side: "SALES", sign: type === "CREDIT_NOTE" ? -1 : 1,
           taxed: tax.taxed, lineAccountIds: built.lines.map((l) => l.accountId), accounts: tax.posting?.accounts,
         });
+
+        await reverseInventoryMovementsForDocument(tx, actor.companyId, id, h.date);
+        const cogsLines: PostingLine[] = [];
+        for (const line of built.lines) {
+          if (line.itemType === "INVENTORY") {
+            const { assetAccountId, cogsAccountId } = await resolveInventoryAccounts(tx, actor.companyId, {
+              assetAccountId: line.assetAccountId,
+              cogsAccountId: line.cogsAccountId,
+            });
+
+            if (type === "CREDIT_NOTE") {
+              const state = await getItemStockState(tx, actor.companyId, line.itemId);
+              const restockUnitCost = state.averageCost.gt(0) ? state.averageCost : line.unitPrice;
+              const restockTotalCost = line.quantity.times(restockUnitCost).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+
+              if (restockTotalCost.gt(0)) {
+                cogsLines.push(
+                  { accountId: assetAccountId, debit: restockTotalCost, description: `Inventory restock: ${line.itemName}` },
+                  { accountId: cogsAccountId, credit: restockTotalCost, description: `COGS reversal: ${line.itemName}` },
+                );
+              }
+
+              await recordIncomingMovement(tx, {
+                companyId: actor.companyId,
+                itemId: line.itemId,
+                documentId: id,
+                movementDate: h.date,
+                movementType: "CUSTOMER_RETURN",
+                quantity: line.quantity,
+                unitCost: restockUnitCost,
+              });
+            } else if (type === "INVOICE" || type === "SALES_RECEIPT") {
+              const out = await recordOutgoingMovement(tx, {
+                companyId: actor.companyId,
+                itemId: line.itemId,
+                documentId: id,
+                movementDate: h.date,
+                movementType: "SALES_DISPATCH",
+                quantity: line.quantity,
+              });
+
+              if (out.totalCost.gt(0)) {
+                cogsLines.push(
+                  { accountId: cogsAccountId, debit: out.totalCost, description: `COGS: ${line.itemName}` },
+                  { accountId: assetAccountId, credit: out.totalCost, description: `Inventory reduction: ${line.itemName}` },
+                );
+              }
+            }
+          }
+        }
+
         const entry = await postSalesEntry(
           tx, actor, type,
           { id, docNo, date: h.date, customerId: h.customer?.id ?? null, customerName: h.customer?.name ?? null, depositAccountId: h.depositAccountId },
-          built.lines, version, data.closingOverride, tax,
+          built.lines, version, data.closingOverride, tax, cogsLines,
         );
         await tx.document.update({ where: { id }, data: { currentJournalEntryId: entry.id } });
         entryNo = entry.entryNo;
@@ -378,6 +490,7 @@ export async function voidSalesDocument(actor: Actor, type: PostingType, id: str
       closingOverride,
       memo: `Reversal: ${DOC_LABEL[type].toLowerCase()} ${doc.docNo} voided`,
     });
+    await reverseInventoryMovementsForDocument(tx, actor.companyId, id, toISODate(doc.docDate));
     await tx.document.update({ where: { id }, data: { status: "VOID", balance: 0, voidedAt: new Date(), voidedBy: actor.userId } });
     await recomputeBalances(tx, actor.companyId, counterparts);
     await writeAudit(tx, {

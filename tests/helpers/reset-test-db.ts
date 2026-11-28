@@ -14,7 +14,7 @@ async function main() {
   try {
     // TRUNCATE is used (as owner) because audit_log rejects row deletes by design.
     await db.$executeRawUnsafe(
-      `TRUNCATE "treasury_challans", "tax_period_settlements", "budgets", "budget_lines", "classes", "locations", "report_notes", "saved_reports", "applications", "document_lines", "items", "payment_terms", "journal_lines", "journal_entries", "closing_overrides", "documents", "sequences",
+      `TRUNCATE "inventory_movements", "inventory_layers", "treasury_challans", "tax_period_settlements", "budgets", "budget_lines", "classes", "locations", "report_notes", "saved_reports", "applications", "document_lines", "items", "payment_terms", "journal_lines", "journal_entries", "closing_overrides", "documents", "sequences",
                 "customers", "vendors", "audit_log", "accounts", "company_features", "memberships", "companies",
                 "org_memberships", "organizations", "sessions", "users" CASCADE`,
     );

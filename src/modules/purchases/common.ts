@@ -19,8 +19,11 @@ export {
  */
 
 export const purchaseLineSchema = z.object({
-  accountId: z.uuid("Choose an account on every line"),
+  itemId: z.uuid().nullish(),
+  accountId: z.uuid().nullish(),
   description: z.string().trim().max(1000).optional(),
+  quantity: z.string().trim().optional(),
+  unitPrice: z.string().trim().optional(),
   amount: z.string().trim().min(1, "Enter an amount on every line"),
   /** Optional tax code (L0.2): blank = "No VAT". Only accepted while VAT is on. */
   taxCodeId: z.uuid().nullish(),
@@ -30,6 +33,10 @@ export const purchaseLineSchema = z.object({
 export type PurchaseLineInput = z.input<typeof purchaseLineSchema>;
 
 export interface BuiltPurchaseLine {
+  itemId: string | null;
+  itemType: string | null;
+  quantity: Decimal;
+  unitPrice: Decimal;
   accountId: string;
   accountLabel: string;
   description: string | null;
@@ -51,13 +58,56 @@ export async function buildPurchaseLines(
   lines: z.output<typeof purchaseLineSchema>[],
   keepAccountIds: Set<string> = new Set(),
 ): Promise<{ lines: BuiltPurchaseLine[]; total: Decimal }> {
-  const ids = [...new Set(lines.map((l) => l.accountId))];
+  // Pre-load items
+  const itemIds = [...new Set(lines.map((l) => l.itemId).filter((id): id is string => Boolean(id)))];
+  const items = itemIds.length > 0 ? await tx.item.findMany({ where: { companyId, id: { in: itemIds } } }) : [];
+  const itemsById = new Map(items.map((it) => [it.id, it]));
+
+  // Default inventory asset account if needed
+  let defaultInventoryAccountId: string | null = null;
+
+  // Resolve account IDs
+  const resolvedAccountIds: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    const n = `Line ${i + 1}`;
+    let accountId = l.accountId;
+    if (l.itemId) {
+      const it = itemsById.get(l.itemId);
+      if (!it) throw validation(`${n}: item not found.`);
+      if (it.type === "INVENTORY") {
+        if (!accountId) {
+          if (it.assetAccountId) {
+            accountId = it.assetAccountId;
+          } else {
+            if (!defaultInventoryAccountId) {
+              const acc = await tx.account.findFirst({
+                where: { companyId, systemRole: "INVENTORY" },
+                select: { id: true },
+              });
+              const fallback = acc || (await tx.account.findFirst({ where: { companyId, code: "1300" }, select: { id: true } }));
+              if (!fallback) throw validation(`${n}: inventory asset account (1300) not found.`);
+              defaultInventoryAccountId = fallback.id;
+            }
+            accountId = defaultInventoryAccountId;
+          }
+        }
+      }
+    }
+    if (!accountId) {
+      throw validation(`${n}: choose an account or an inventory item.`);
+    }
+    resolvedAccountIds.push(accountId);
+  }
+
+  const ids = [...new Set(resolvedAccountIds)];
   const accounts = await tx.account.findMany({ where: { companyId, id: { in: ids } } });
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const dp = currencyDecimals(currency);
-  const built = lines.map((l, i) => {
+  const built: BuiltPurchaseLine[] = lines.map((l, i) => {
     const n = `Line ${i + 1}`;
-    const a = byId.get(l.accountId);
+    const accountId = resolvedAccountIds[i];
+    const a = byId.get(accountId);
     if (!a) throw validation(`${n}: account not found.`);
     if (!a.isActive && !keepAccountIds.has(a.id)) throw validation(`${n}: account ${a.code} ${a.name} is inactive.`);
     if (a.accountTypeCode === "ACCOUNTS_PAYABLE" || a.accountTypeCode === "ACCOUNTS_RECEIVABLE") {
@@ -65,9 +115,23 @@ export async function buildPurchaseLines(
     }
     const amount = parseAmount(l.amount, { maxDecimals: dp, label: `${n} amount` });
     if (amount.isZero()) throw validation(`${n}: the amount must be greater than zero.`);
+
+    const it = l.itemId ? itemsById.get(l.itemId) : null;
+    const qty = l.quantity ? parseAmount(l.quantity, { maxDecimals: 4, label: `${n} quantity` }) : new Decimal(1);
+    if (qty.lte(0)) throw validation(`${n}: quantity must be greater than zero.`);
+    const unitPrice = l.unitPrice ? parseAmount(l.unitPrice, { maxDecimals: 4, label: `${n} unit price` }) : amount.dividedBy(qty).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+
     return {
-      accountId: a.id, accountLabel: `${a.code} ${a.name}`, description: l.description?.trim() || null, amount,
-      taxCodeId: l.taxCodeId ?? null, rebatable: l.taxCodeId ? (l.rebatable ?? null) : null,
+      itemId: l.itemId ?? null,
+      itemType: it?.type ?? null,
+      quantity: qty,
+      unitPrice,
+      accountId: a.id,
+      accountLabel: `${a.code} ${a.name}`,
+      description: l.description?.trim() || it?.name || null,
+      amount,
+      taxCodeId: l.taxCodeId ?? null,
+      rebatable: l.taxCodeId ? (l.rebatable ?? null) : null,
     };
   });
   const total = sum(built.map((l) => l.amount));
@@ -79,9 +143,17 @@ export async function writePurchaseLines(tx: Tx, companyId: string, documentId: 
   await tx.documentLine.deleteMany({ where: { companyId, documentId } });
   await tx.documentLine.createMany({
     data: lines.map((l, i) => ({
-      companyId, documentId, lineNo: i + 1, itemId: null, accountId: l.accountId,
-      description: l.description, quantity: 1, unitPrice: l.amount, amount: l.amount,
-      taxCodeId: l.taxCodeId, taxRebatable: l.rebatable,
+      companyId,
+      documentId,
+      lineNo: i + 1,
+      itemId: l.itemId,
+      accountId: l.accountId,
+      description: l.description,
+      quantity: l.quantity,
+      unitPrice: l.unitPrice,
+      amount: l.amount,
+      taxCodeId: l.taxCodeId,
+      taxRebatable: l.rebatable,
     })),
   });
 }

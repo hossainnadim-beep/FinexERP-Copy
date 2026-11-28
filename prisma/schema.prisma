@@ -125,6 +125,7 @@ enum DocumentType {
   VENDOR_CREDIT
   BANK_DEPOSIT // moves Undeposited Funds / other funds into a bank account
   TRANSFER // between bank / credit card accounts
+  INVENTORY_ADJUSTMENT // Phase 8A: stock count discrepancy / NRV write-down
 }
 
 enum DocumentStatus {
@@ -143,6 +144,21 @@ enum EstimateStatus {
 enum ItemType {
   SERVICE
   NON_INVENTORY
+  INVENTORY // Phase 8A: tracked perpetual inventory
+}
+
+enum InventoryCostingMethod {
+  WEIGHTED_AVERAGE
+  FIFO
+}
+
+enum InventoryMovementType {
+  PURCHASE_RECEIPT // Bill / Cash purchase (+qty)
+  SALES_DISPATCH // Invoice / Sales Receipt (-qty)
+  CUSTOMER_RETURN // Credit Note (+qty)
+  VENDOR_RETURN // Vendor Credit (-qty)
+  STOCK_ADJUSTMENT // Shrinkage, recount, damage (+/- qty)
+  NRV_WRITE_DOWN // Value write-down without qty change
 }
 
 enum BankImportSource {
@@ -407,6 +423,8 @@ model Company {
   taxCertificates       TaxCertificate[]
   treasuryChallans      TreasuryChallan[]
   taxPeriodSettlements  TaxPeriodSettlement[]
+  inventoryMovements    InventoryMovement[]
+  inventoryLayers       InventoryLayer[]
 
   organization Organization     @relation(fields: [organizationId], references: [id])
   memberships  Membership[]
@@ -587,7 +605,9 @@ model Account {
   // account can never belong to another company.
   parent                Account?             @relation("AccountTree", fields: [companyId, parentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   children              Account[]            @relation("AccountTree")
-  items                 Item[]
+  incomeItems           Item[]               @relation("ItemIncomeAccount")
+  assetItems            Item[]               @relation("ItemAssetAccount")
+  cogsItems             Item[]               @relation("ItemCogsAccount")
   documentLines         DocumentLine[]
   documentTaxLines      DocumentTaxLine[]
   withholdings          Withholding[]
@@ -668,25 +688,39 @@ model PaymentTerm {
   @@map("payment_terms")
 }
 
-/// Products and services sold. Inventory items arrive in Phase 8.
+/// Products and services sold.
 model Item {
-  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  companyId       String   @map("company_id") @db.Uuid
+  id              String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String                 @map("company_id") @db.Uuid
   type            ItemType
   name            String
   sku             String?
   description     String?
-  salesPrice      Decimal? @map("sales_price") @db.Decimal(19, 4)
+  salesPrice      Decimal?               @map("sales_price") @db.Decimal(19, 4)
   /// Account credited when the item is sold.
-  incomeAccountId String   @map("income_account_id") @db.Uuid
-  isActive        Boolean  @default(true) @map("is_active")
+  incomeAccountId String                 @map("income_account_id") @db.Uuid
+
+  // Phase 8A: Perpetual Inventory Management (IAS 2)
+  costingMethod   InventoryCostingMethod @default(WEIGHTED_AVERAGE) @map("costing_method")
+  purchaseCost    Decimal?               @map("purchase_cost") @db.Decimal(19, 4)
+  assetAccountId  String?                @map("asset_account_id") @db.Uuid
+  cogsAccountId   String?                @map("cogs_account_id") @db.Uuid
+  reorderPoint    Decimal?               @map("reorder_point") @db.Decimal(19, 4)
+  unit            String?                @map("unit")
+  trackInventory  Boolean                @default(false) @map("track_inventory")
+
+  isActive        Boolean                @default(true) @map("is_active")
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
 
-  company       Company        @relation(fields: [companyId], references: [id])
-  incomeAccount Account        @relation(fields: [companyId, incomeAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  company       Company             @relation(fields: [companyId], references: [id])
+  incomeAccount Account             @relation("ItemIncomeAccount", fields: [companyId, incomeAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  assetAccount  Account?            @relation("ItemAssetAccount", fields: [companyId, assetAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  cogsAccount   Account?            @relation("ItemCogsAccount", fields: [companyId, cogsAccountId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   documentLines DocumentLine[]
+  movements     InventoryMovement[]
+  layers        InventoryLayer[]
 
   @@unique([companyId, id])
   @@unique([companyId, name])
@@ -825,6 +859,8 @@ model Document {
   company             Company              @relation(fields: [companyId], references: [id])
   currentJournalEntry JournalEntry?        @relation("DocumentCurrentEntry", fields: [companyId, currentJournalEntryId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
   journalEntries      JournalEntry[]       @relation("EntrySource")
+  inventoryMovements  InventoryMovement[]
+  inventoryLayers     InventoryLayer[]
 
   @@unique([companyId, id])
   @@unique([companyId, type, docNo])
@@ -1629,4 +1665,61 @@ model BudgetLine {
   @@unique([budgetId, accountId, month])
   @@index([companyId, budgetId])
   @@map("budget_lines")
+}
+
+// ───────────────────────── Phase 8A: Inventory Management (IAS 2) ─────────────────────────
+
+/// Perpetual stock card movement ledger for tracked inventory.
+model InventoryMovement {
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId           String                @map("company_id") @db.Uuid
+  itemId              String                @map("item_id") @db.Uuid
+  documentId          String                @map("document_id") @db.Uuid
+  documentLineId      String?               @map("document_line_id") @db.Uuid
+
+  movementDate        DateTime              @map("movement_date") @db.Date
+  movementType        InventoryMovementType @map("movement_type")
+  quantity            Decimal               @db.Decimal(19, 4) // Positive = in, Negative = out
+  unitCost            Decimal               @map("unit_cost") @db.Decimal(19, 4)
+  totalCost           Decimal               @map("total_cost") @db.Decimal(19, 4)
+
+  // Running balances after this transaction
+  quantityOnHandAfter Decimal               @map("quantity_on_hand_after") @db.Decimal(19, 4)
+  averageCostAfter    Decimal               @map("average_cost_after") @db.Decimal(19, 4)
+  totalValueAfter     Decimal               @map("total_value_after") @db.Decimal(19, 4)
+
+  createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz
+
+  company             Company               @relation(fields: [companyId], references: [id])
+  item                Item                  @relation(fields: [companyId, itemId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  document            Document              @relation(fields: [companyId, documentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([companyId, id])
+  @@index([companyId, itemId, movementDate])
+  @@index([companyId, documentId])
+  @@map("inventory_movements")
+}
+
+/// FIFO inventory layers tracking receipt batches and remaining quantities.
+model InventoryLayer {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId           String   @map("company_id") @db.Uuid
+  itemId              String   @map("item_id") @db.Uuid
+  documentId          String   @map("document_id") @db.Uuid
+
+  layerDate           DateTime @map("layer_date") @db.Date
+  originalQuantity    Decimal  @map("original_quantity") @db.Decimal(19, 4)
+  remainingQuantity   Decimal  @map("remaining_quantity") @db.Decimal(19, 4)
+  unitCost            Decimal  @map("unit_cost") @db.Decimal(19, 4)
+
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  company             Company  @relation(fields: [companyId], references: [id])
+  item                Item     @relation(fields: [companyId, itemId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+  document            Document @relation(fields: [companyId, documentId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([companyId, id])
+  @@index([companyId, itemId, layerDate])
+  @@index([companyId, itemId, remainingQuantity])
+  @@map("inventory_layers")
 }

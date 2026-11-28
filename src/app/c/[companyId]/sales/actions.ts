@@ -215,12 +215,18 @@ export async function itemAction(companyId: string, itemId: string | null, _prev
   const { actor } = await requireActor(companyId);
   const state = await runAction(async () => {
     const input = {
-      type: text(form, "type") as "SERVICE" | "NON_INVENTORY",
+      type: text(form, "type") as "SERVICE" | "NON_INVENTORY" | "INVENTORY",
       name: text(form, "name"),
       sku: text(form, "sku"),
       description: text(form, "description"),
       salesPrice: text(form, "salesPrice"),
       incomeAccountId: text(form, "incomeAccountId"),
+      costingMethod: (text(form, "costingMethod") || undefined) as "WEIGHTED_AVERAGE" | "FIFO" | undefined,
+      purchaseCost: text(form, "purchaseCost") || undefined,
+      assetAccountId: text(form, "assetAccountId") || undefined,
+      cogsAccountId: text(form, "cogsAccountId") || undefined,
+      reorderPoint: text(form, "reorderPoint") || undefined,
+      unit: text(form, "unit") || undefined,
     };
     if (itemId) await updateItem(actor, itemId, input);
     else await createItem(actor, input);

@@ -44,6 +44,9 @@ export default async function CompanyLayout({
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Purchases</div>
           <NavLink href={`${base}/purchases`}>Purchase transactions</NavLink>
           <NavLink href={`${base}/vendors`}>Vendors</NavLink>
+          <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Inventory</div>
+          <NavLink href={`${base}/inventory`}>Stock on hand</NavLink>
+          <NavLink href={`${base}/inventory/adjustments/new`}>Adjust stock / NRV</NavLink>
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">Banking</div>
           <NavLink href={`${base}/banking`} exact>Bank accounts</NavLink>
           <NavLink href={`${base}/banking/deposits/new`}>Make deposit</NavLink>
@@ -80,6 +83,7 @@ export default async function CompanyLayout({
           <NavLink href={`${base}/reports/customer-balances`}>Customer balances</NavLink>
           <NavLink href={`${base}/reports/ap-ageing`}>A/P ageing</NavLink>
           <NavLink href={`${base}/reports/vendor-balances`}>Vendor balances</NavLink>
+          <NavLink href={`${base}/reports/inventory-valuation`}>Inventory valuation</NavLink>
           <NavLink href={`${base}/reports/auditor-pack`}>Auditor pack</NavLink>
           <div className="mt-4 px-3 pb-1 text-[0.7rem] font-medium tracking-wider text-emerald-200/60 uppercase">IFRS statements</div>
           <NavLink href={`${base}/reports/ifrs/financial-position`}>Financial Position</NavLink>

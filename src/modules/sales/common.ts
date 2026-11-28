@@ -31,6 +31,10 @@ export type SalesLineInput = z.input<typeof salesLineSchema>;
 export interface BuiltLine {
   itemId: string;
   itemName: string;
+  itemType: string;
+  assetAccountId: string | null;
+  cogsAccountId: string | null;
+  costingMethod: string;
   accountId: string;
   description: string | null;
   quantity: Decimal;
@@ -92,6 +96,10 @@ export async function buildLines(
     return {
       itemId: item.id,
       itemName: item.name,
+      itemType: item.type,
+      assetAccountId: item.assetAccountId,
+      cogsAccountId: item.cogsAccountId,
+      costingMethod: item.costingMethod,
       accountId: item.incomeAccountId,
       description: l.description?.trim() || null,
       quantity,
