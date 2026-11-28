@@ -42,15 +42,13 @@ export async function listBankTransactions(actor: Actor, accountId: string, tab:
   return withCompany(actor.companyId, async (tx) => {
     const account = await loadStatementAccount(tx, actor.companyId, accountId, { allowInactive: true });
     const status = tab === "review" ? ["PENDING" as const] : tab === "done" ? ["MATCHED" as const, "ADDED" as const] : ["EXCLUDED" as const];
-    const [rows, counts] = await Promise.all([
-      tx.bankTransaction.findMany({
-        where: { companyId: actor.companyId, accountId, status: { in: status } },
-        orderBy: [{ txnDate: "desc" }, { externalId: "asc" }],
-        take: 1000,
-        include: { suggestedRule: { include: { lines: { orderBy: { lineNo: "asc" } } } } },
-      }),
-      tx.bankTransaction.groupBy({ by: ["status"], where: { companyId: actor.companyId, accountId }, _count: true }),
-    ]);
+    const rows = await tx.bankTransaction.findMany({
+      where: { companyId: actor.companyId, accountId, status: { in: status } },
+      orderBy: [{ txnDate: "desc" }, { externalId: "asc" }],
+      take: 1000,
+      include: { suggestedRule: { include: { lines: { orderBy: { lineNo: "asc" } } } } },
+    });
+    const counts = await tx.bankTransaction.groupBy({ by: ["status"], where: { companyId: actor.companyId, accountId }, _count: true });
     const n = (...s: string[]) => counts.filter((c) => s.includes(c.status)).reduce((a, c) => a + c._count, 0);
 
     const suggestions =

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import pg from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/generated/prisma/client";
 import type { Actor, Role } from "@/lib/rbac";
@@ -8,9 +9,14 @@ import { addMember } from "@/modules/users/service";
 
 export const TEST_PASSWORD = "correct-horse-battery";
 
+const ownerPool = new pg.Pool({
+  connectionString: process.env.TEST_MIGRATE_DATABASE_URL!,
+  pipeline: true,
+});
+
 /** Database OWNER connection: bypasses Row-Level Security. For assertions only. */
 export const ownerDb = new PrismaClient({
-  adapter: new PrismaPg({ connectionString: process.env.TEST_MIGRATE_DATABASE_URL! }),
+  adapter: new PrismaPg(ownerPool),
 });
 
 export const uniqueEmail = (prefix = "user") => `${prefix}-${randomUUID()}@example.test`;

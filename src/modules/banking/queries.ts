@@ -14,12 +14,10 @@ export async function bankingDashboard(actor: Actor) {
     });
     const cards = [];
     for (const a of accounts) {
-      const [balance, pending, lastRec, inProgress] = await Promise.all([
-        bookBalance(tx, actor.companyId, a.id),
-        tx.bankTransaction.count({ where: { companyId: actor.companyId, accountId: a.id, status: "PENDING" } }),
-        tx.reconciliation.findFirst({ where: { companyId: actor.companyId, accountId: a.id, status: "FINISHED" }, orderBy: { statementDate: "desc" } }),
-        tx.reconciliation.findFirst({ where: { companyId: actor.companyId, accountId: a.id, status: "IN_PROGRESS" } }),
-      ]);
+      const balance = await bookBalance(tx, actor.companyId, a.id);
+      const pending = await tx.bankTransaction.count({ where: { companyId: actor.companyId, accountId: a.id, status: "PENDING" } });
+      const lastRec = await tx.reconciliation.findFirst({ where: { companyId: actor.companyId, accountId: a.id, status: "FINISHED" }, orderBy: { statementDate: "desc" } });
+      const inProgress = await tx.reconciliation.findFirst({ where: { companyId: actor.companyId, accountId: a.id, status: "IN_PROGRESS" } });
       cards.push({
         id: a.id, code: a.code, name: a.name, type: a.accountTypeCode, isActive: a.isActive,
         bookBalance: money(balance.times(statementSign(a.accountTypeCode))),

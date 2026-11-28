@@ -271,15 +271,13 @@ export async function getDeposit(actor: Actor, id: string) {
   if (!z.uuid().safeParse(id).success) throw validation("Deposit not found.");
   return withCompany(actor.companyId, async (tx) => {
     const d = await loadDocument(tx, actor, id, ["BANK_DEPOSIT"]);
-    const [account, items, lines, entries] = await Promise.all([
-      tx.account.findFirst({ where: { id: d.depositAccountId!, companyId: actor.companyId }, select: { code: true, name: true } }),
-      tx.depositItem.findMany({
-        where: { companyId: actor.companyId, depositId: id },
-        include: { source: { include: { customer: { select: { name: true } } } } },
-      }),
-      tx.documentLine.findMany({ where: { companyId: actor.companyId, documentId: id }, orderBy: { lineNo: "asc" }, include: { account: { select: { code: true, name: true } } } }),
-      entryHistory(tx, actor.companyId, id),
-    ]);
+    const account = await tx.account.findFirst({ where: { id: d.depositAccountId!, companyId: actor.companyId }, select: { code: true, name: true } });
+    const items = await tx.depositItem.findMany({
+      where: { companyId: actor.companyId, depositId: id },
+      include: { source: { include: { customer: { select: { name: true } } } } },
+    });
+    const lines = await tx.documentLine.findMany({ where: { companyId: actor.companyId, documentId: id }, orderBy: { lineNo: "asc" }, include: { account: { select: { code: true, name: true } } } });
+    const entries = await entryHistory(tx, actor.companyId, id);
     const reconciled = (await tx.reconciliationItem.count({ where: { companyId: actor.companyId, documentId: id } })) > 0;
     return {
       id: d.id, docNo: d.docNo, date: toISODate(d.docDate), status: d.status, total: money(d.total),

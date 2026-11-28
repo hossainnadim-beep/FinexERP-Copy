@@ -1,3 +1,4 @@
+import pg from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 
@@ -13,12 +14,19 @@ import { Prisma, PrismaClient } from "@/generated/prisma/client";
  * even if application code forgets a `where companyId = …` filter.
  */
 
-const globalForPrisma = globalThis as unknown as { __finexPrisma?: PrismaClient };
+const globalForPrisma = globalThis as unknown as {
+  __finexPrisma?: PrismaClient;
+  __finexPgPool?: pg.Pool;
+};
 
 function createClient(): PrismaClient {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error("DATABASE_URL is not set");
-  return new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+  const pool =
+    globalForPrisma.__finexPgPool ??
+    new pg.Pool({ connectionString, pipeline: true });
+  if (process.env.NODE_ENV !== "production") globalForPrisma.__finexPgPool = pool;
+  return new PrismaClient({ adapter: new PrismaPg(pool) });
 }
 
 export const prisma: PrismaClient = globalForPrisma.__finexPrisma ?? createClient();
